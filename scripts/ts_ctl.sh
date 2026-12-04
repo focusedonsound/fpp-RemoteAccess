@@ -98,8 +98,30 @@ install_repo_and_pkg() {
     if ! apt-get install -y tailscale >/dev/null 2>&1; then
         die "apt could not install the tailscale package"
     fi
+
+    # Privacy: disable the Tailscale client's log upload to log.tailscale.io.
+    # tailscaled reads these flags from /etc/default/tailscaled at startup.
+    # Idempotent: only add the flag once, and preserve any flags already set.
+    local tsd="/etc/default/tailscaled"
+    if [[ -f "$tsd" ]] && ! grep -q 'no-logs-no-support' "$tsd"; then
+        if grep -q '^FLAGS="' "$tsd"; then
+            sed -i 's|^FLAGS="\(.*\)"|FLAGS="\1 --no-logs-no-support"|' "$tsd"
+        else
+            printf 'FLAGS="--no-logs-no-support"\n' >> "$tsd"
+        fi
+        log "install: disabled Tailscale client log upload (--no-logs-no-support)"
+    fi
+
     systemctl enable --now tailscaled >/dev/null 2>&1 || true
-    log "install: tailscale $(tailscale version 2>/dev/null | head -n1) installed; tailscaled enabled"
+    # Verify the daemon actually came up (his most-fixed failure mode); retry once.
+    if ! systemctl is-active --quiet tailscaled 2>/dev/null; then
+        systemctl restart tailscaled >/dev/null 2>&1 || true
+    fi
+    if systemctl is-active --quiet tailscaled 2>/dev/null; then
+        log "install: tailscaled active ($(tailscale version 2>/dev/null | head -n1))"
+    else
+        log "install: WARNING tailscaled did not become active; a reboot or Repair may help"
+    fi
 }
 
 case "$VERB" in

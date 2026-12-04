@@ -59,6 +59,12 @@ client:
   install**, then **Connect** if a re-authorization is needed.
 - **Other VPNs:** if the player also runs another WireGuard/VPN tunnel, the two can fight over
   routes. Run only one at a time.
+- **Telemetry:** the plugin configures `tailscaled` with `--no-logs-no-support`, which disables
+  uploading the client's logs to Tailscale.
+- **Backups stay safe:** the node's private key lives only in `/var/lib/tailscale` (managed by
+  `tailscaled`), never in `plugindata/`, so your WireGuard key is never copied into an FPP
+  config backup. After a major OS upgrade that wipes it, one click (**Repair** → **Connect**)
+  re-enrolls the player.
 - **Uninstalling** the plugin leaves the Tailscale client installed and the node on your
   tailnet (you stay in control from the admin console) and keeps your settings in
   `plugindata/fpp-Tailscale/`.
