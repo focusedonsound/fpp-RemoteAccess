@@ -53,7 +53,7 @@
       "maxFPPVersion": "10.0",
       "branch": "master",
       "sha": "",
-      "platforms": [ "Raspberry Pi", "BeagleBone Black", "BeagleBone 64", "PocketBeagle", "Armbian", "Debian", "Ubuntu" ],
+      "platforms": [ "Raspberry Pi", "BeagleBone Black", "BeagleBone 64", "Armbian", "Debian", "Ubuntu" ],
       "dependencies": {
         "packages": ["curl", "jq", "qrencode"]
       }
