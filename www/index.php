@@ -1,0 +1,262 @@
+<?php
+// fpp-Tailscale - "Tailscale VPN" status/connect page.
+$cfg      = (function () {
+    $f = (getenv('MEDIADIR') ?: '/home/fpp/media') . '/plugindata/fpp-Tailscale/tailscale.json';
+    $c = is_file($f) ? json_decode(@file_get_contents($f), true) : [];
+    return is_array($c) ? $c : [];
+})();
+$hostname = $cfg['hostname'] ?? 'fpp-player';
+$h = fn($s) => htmlspecialchars((string)$s, ENT_QUOTES);
+
+$tsVersion = '';
+$root = dirname(__DIR__);
+if (is_file($root . '/VERSION')) {
+    $v = trim((string)@file_get_contents($root . '/VERSION'));
+    if ($v !== '') $tsVersion = 'v' . ltrim($v, 'v');
+}
+?>
+<style>
+  /* Served inside FPP chrome (wrap=1): use FPP's Bootstrap 5.3 tokens so the
+     page matches FPP's theme in light and dark. Only layout helpers scoped here. */
+  #tsWrap{
+    --ts-ink:var(--bs-body-color,#1f2430);
+    --ts-muted:var(--bs-secondary-color,#6b7280);
+    --ts-line:var(--fpp-border,var(--bs-border-color,#dee2e6));
+    --ts-card:var(--fpp-bg-card,var(--bs-body-bg,#fff));
+    --ts-bg:var(--fpp-bg-page,var(--bs-tertiary-bg,#f8f9fa));
+    --ts-brand:var(--bs-primary,#3b5bdb);
+    --ts-good:var(--bs-success,#1e9e63);
+    --ts-bad:var(--bs-danger,#d6455b);
+    max-width:860px; margin:0 auto; padding:6px 2px 48px; color:var(--ts-ink);
+  }
+  #tsWrap .ts-head{display:flex; align-items:center; gap:12px; margin-bottom:4px}
+  #tsWrap .ts-logo{width:34px;height:34px;flex:0 0 auto}
+  #tsWrap h2{margin:0; font-size:1.3rem; line-height:1.1}
+  #tsWrap .ts-ver{font-size:.75rem; color:var(--ts-muted); font-weight:600}
+  #tsWrap .ts-sub{color:var(--ts-muted); font-size:.85rem; line-height:1.45; margin:.35rem 0 .2rem}
+  #tsWrap .ts-disc{color:var(--ts-muted); font-size:.72rem; line-height:1.4; margin:.1rem 0 1rem}
+  #tsWrap .ts-card{border:1px solid var(--ts-line); border-radius:var(--bs-border-radius,.55rem); padding:16px 18px; background:var(--ts-card); margin:0 0 14px}
+  #tsWrap .ts-row{display:flex; align-items:center; gap:10px; flex-wrap:wrap}
+  #tsWrap .ts-kv{display:grid; grid-template-columns:auto 1fr auto; gap:8px 14px; align-items:center; margin:6px 0}
+  #tsWrap .ts-k{color:var(--ts-muted); font-size:.78rem; text-transform:uppercase; letter-spacing:.03em; font-weight:700}
+  #tsWrap .ts-mono{font-family:var(--bs-font-monospace,monospace); word-break:break-all}
+  #tsWrap .ts-pill{display:inline-flex; align-items:center; gap:6px; font-size:.78rem; font-weight:700; padding:3px 10px; border-radius:999px; border:1px solid var(--ts-line)}
+  #tsWrap .ts-dot{width:9px;height:9px;border-radius:50%}
+  #tsWrap .ts-on{color:var(--ts-good)} #tsWrap .ts-on .ts-dot{background:var(--ts-good)}
+  #tsWrap .ts-off{color:var(--ts-muted)} #tsWrap .ts-off .ts-dot{background:var(--ts-muted)}
+  #tsWrap .ts-qr{display:flex; gap:18px; align-items:center; flex-wrap:wrap}
+  #tsWrap .ts-qr img{width:180px;height:180px;background:#fff;border-radius:10px;padding:8px;border:1px solid var(--ts-line)}
+  #tsWrap table.ts-peers{width:100%; border-collapse:collapse; font-size:.86rem; margin-top:6px}
+  #tsWrap table.ts-peers th,#tsWrap table.ts-peers td{text-align:left; padding:6px 8px; border-bottom:1px solid var(--ts-line)}
+  #tsWrap table.ts-peers th{color:var(--ts-muted); font-size:.72rem; text-transform:uppercase; letter-spacing:.03em}
+  #tsWrap .ts-note{font-size:.8rem; color:var(--ts-muted); line-height:1.5}
+  #tsWrap .ts-adv summary{cursor:pointer; font-size:.82rem; color:var(--ts-muted); font-weight:600}
+  #tsWrap .ts-msg{font-size:.85rem; margin-top:10px}
+  #tsWrap .ts-msg.err{color:var(--ts-bad)} #tsWrap .ts-msg.ok{color:var(--ts-good)}
+  #tsWrap .ts-spin{display:inline-block;width:14px;height:14px;border:2px solid var(--ts-line);border-top-color:var(--ts-brand);border-radius:50%;animation:tsspin .8s linear infinite;vertical-align:-2px}
+  @keyframes tsspin{to{transform:rotate(360deg)}}
+  #tsWrap .ts-btn-copy{font-size:.72rem;padding:2px 8px}
+</style>
+
+<div id="tsWrap">
+  <div class="ts-head">
+    <svg class="ts-logo" viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor"><circle cx="5" cy="5" r="2.1" opacity=".35"/><circle cx="12" cy="5" r="2.1" opacity=".35"/><circle cx="19" cy="5" r="2.1" opacity=".35"/><circle cx="5" cy="12" r="2.1"/><circle cx="12" cy="12" r="2.1"/><circle cx="19" cy="12" r="2.1"/><circle cx="5" cy="19" r="2.1" opacity=".35"/><circle cx="12" cy="19" r="2.1"/><circle cx="19" cy="19" r="2.1" opacity=".35"/></g></svg>
+    <div>
+      <h2>Tailscale VPN <span class="ts-ver"><?= $h($tsVersion) ?></span></h2>
+    </div>
+  </div>
+  <div class="ts-sub">Reach this player from anywhere over your own private Tailscale network &mdash; no port forwarding, no static IP. Authorize it once; it stays reachable at a stable address from your signed-in devices.</div>
+  <div class="ts-disc">Community integration &middot; not affiliated with, sponsored by, or endorsed by Tailscale Inc. &ldquo;Tailscale&rdquo; is a trademark of Tailscale Inc. You need a free Tailscale account; this plugin joins your existing tailnet.</div>
+
+  <div id="tsBody">
+    <div class="ts-card"><span class="ts-spin"></span> Loading status&hellip;</div>
+  </div>
+</div>
+
+<script>
+const TS_PLUGIN = 'fpp-Tailscale';
+const tsUrl = (p) => 'plugin.php?plugin=' + TS_PLUGIN + '&nopage=1&page=www/' + p;
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let tsDefaultHost = <?= json_encode($hostname) ?>;
+let tsPolling = false, tsConnecting = false, tsLastState = '';
+
+async function tsGet(file){ const r = await fetch(tsUrl(file), {cache:'no-store'}); return r.json(); }
+async function tsPost(file, body){
+  const r = await fetch(tsUrl(file), {method:'POST', cache:'no-store', body: body || null});
+  try { return await r.json(); } catch(e){ return {ok:false, message:'unexpected response'}; }
+}
+
+function pill(online){
+  return online
+    ? '<span class="ts-pill ts-on"><span class="ts-dot"></span>online</span>'
+    : '<span class="ts-pill ts-off"><span class="ts-dot"></span>offline</span>';
+}
+function copyBtn(val){
+  return '<button class="btn btn-outline-secondary ts-btn-copy" onclick="tsCopy(this,'+JSON.stringify(val)+')">Copy</button>';
+}
+function tsCopy(btn, val){
+  navigator.clipboard && navigator.clipboard.writeText(val);
+  const o = btn.textContent; btn.textContent = 'Copied'; setTimeout(()=>btn.textContent=o, 1200);
+}
+
+function renderNotInstalled(d){
+  const sup = d && d.supported;
+  const plat = d ? (d.platform || '') : '';
+  const arch = d ? (d.arch || '') : '';
+  let warn = sup ? '' :
+    '<div class="ts-msg err">This device/OS (' + esc(arch) + ') may not have a Tailscale package. Install will report if it cannot proceed.</div>';
+  return '<div class="ts-card">'
+    + '<div class="ts-row" style="justify-content:space-between">'
+    +   '<strong>Tailscale is not installed on this player yet</strong>'
+    +   '<span class="ts-pill ts-off"><span class="ts-dot"></span>not installed</span>'
+    + '</div>'
+    + '<div class="ts-note" style="margin:10px 0">Detected: <strong>' + esc(plat || 'this device') + '</strong>'
+    +   (arch ? ' &middot; ' + esc(arch) : '') + (d && d.codename ? ' &middot; ' + esc(d.osId) + ' ' + esc(d.codename) : '')
+    +   '. The installer adds the official Tailscale apt repository for this system and installs the client.</div>'
+    + warn
+    + '<button id="tsInstall" class="btn btn-primary" onclick="tsDoInstall()">Install Tailscale</button>'
+    + '<span id="tsInstallMsg" class="ts-msg"></span>'
+    + '</div>' + cardNotes();
+}
+
+function renderConnect(st){
+  const authUrl = st.authUrl || '';
+  let authBlock = '';
+  if (tsConnecting || authUrl){
+    if (authUrl){
+      authBlock = '<div class="ts-card" style="margin-top:12px"><strong>Authorize this player</strong>'
+        + '<div class="ts-note" style="margin:8px 0">Open this link on any device signed in to your Tailscale account, or scan the code with your phone:</div>'
+        + '<div class="ts-qr"><img alt="QR code" src="' + esc(tsUrl('qr.php')) + '&data=' + encodeURIComponent(authUrl) + '">'
+        + '<div><a class="btn btn-primary" href="' + esc(authUrl) + '" target="_blank" rel="noopener">Open login link</a>'
+        + '<div class="ts-mono ts-note" style="margin-top:8px">' + esc(authUrl) + '</div>'
+        + '<div class="ts-note" style="margin-top:8px"><span class="ts-spin"></span> Waiting for you to authorize&hellip; this page updates automatically.</div>'
+        + '</div></div></div>';
+    } else {
+      authBlock = '<div class="ts-card" style="margin-top:12px"><span class="ts-spin"></span> Starting authorization&hellip; the login link will appear here.</div>';
+    }
+  }
+  return '<div class="ts-card">'
+    + '<div class="ts-row" style="justify-content:space-between">'
+    +   '<strong>Connect this player to your tailnet</strong>'
+    +   '<span class="ts-pill ts-off"><span class="ts-dot"></span>not connected</span>'
+    + '</div>'
+    + '<div class="ts-kv" style="margin-top:12px">'
+    +   '<label class="ts-k" for="tsHost">Node name</label>'
+    +   '<input id="tsHost" class="form-control" style="max-width:280px" value="' + esc(tsDefaultHost) + '" spellcheck="false">'
+    +   '<span></span>'
+    + '</div>'
+    + '<div class="ts-note" style="margin:2px 0 12px">This is how the player will appear in your Tailscale device list.</div>'
+    + '<button id="tsConnect" class="btn btn-primary" onclick="tsDoConnect()">Connect</button>'
+    + '<span id="tsConnectMsg" class="ts-msg"></span>'
+    + '<details class="ts-adv" style="margin-top:14px"><summary>Advanced: use a pre-auth key instead</summary>'
+    +   '<div class="ts-note" style="margin:8px 0">Paste a pre-auth key from the Tailscale admin console to enroll without the login link. The key is used once and never stored on the player.</div>'
+    +   '<input id="tsKey" class="form-control" style="max-width:420px" placeholder="tskey-auth-..." spellcheck="false" autocomplete="off">'
+    + '</details>'
+    + '</div>'
+    + authBlock + cardNotes();
+}
+
+function renderConnected(st){
+  let peers = '';
+  if (st.peers && st.peers.length){
+    peers = '<div class="ts-card"><strong>Your tailnet devices</strong>'
+      + '<table class="ts-peers"><thead><tr><th>Device</th><th>Address</th><th>OS</th><th></th></tr></thead><tbody>';
+    st.peers.forEach(p => {
+      peers += '<tr><td>' + esc(p.hostName || p.dnsName) + '</td><td class="ts-mono">' + esc(p.ipv4) + '</td><td>' + esc(p.os) + '</td><td>' + pill(p.online) + '</td></tr>';
+    });
+    peers += '</tbody></table></div>';
+  }
+  const name = st.dnsName || st.hostName;
+  return '<div class="ts-card">'
+    + '<div class="ts-row" style="justify-content:space-between">'
+    +   '<strong>This player is on your tailnet</strong>' + pill(st.self ? st.self.online : true)
+    + '</div>'
+    + '<div class="ts-kv" style="margin-top:12px">'
+    +   '<span class="ts-k">Address</span><span class="ts-mono">' + esc(st.ipv4) + '</span>' + copyBtn(st.ipv4)
+    +   (name ? '<span class="ts-k">Name</span><span class="ts-mono">' + esc(name) + '</span>' + copyBtn(name) : '')
+    + '</div>'
+    + '<div class="ts-note" style="margin:8px 0 14px">Reach this player at the address or name above from any device signed in to your Tailscale account &mdash; the FPP UI at <span class="ts-mono">http://' + esc(st.ipv4) + '/</span>, or SSH.</div>'
+    + '<div class="ts-row">'
+    +   '<button class="btn btn-outline-secondary" onclick="tsSimplePost(\'disconnect.php\',this,\'Disconnecting\')">Disconnect</button>'
+    +   '<button class="btn btn-outline-secondary" onclick="tsSimplePost(\'repair.php\',this,\'Repairing\')">Repair install</button>'
+    +   '<button class="btn btn-outline-danger" onclick="tsDoLogout(this)">Log out / remove</button>'
+    + '</div>'
+    + '<span id="tsActMsg" class="ts-msg"></span>'
+    + '</div>' + peers + cardNotes();
+}
+
+function cardNotes(){
+  return '<div class="ts-card" style="background:var(--ts-bg)"><div class="ts-note">'
+    + '<strong>Good to know.</strong> '
+    + 'Node keys expire per your Tailscale account setting (default 180 days); when that happens, just click Connect again. For an always-on show player you can disable key expiry for this node in the Tailscale admin console. '
+    + 'A major FPP OS upgrade can remove the client &mdash; use <em>Repair install</em>, then Connect if needed. '
+    + 'If this player also runs another WireGuard/VPN tunnel, the two can fight over routes; run only one at a time.'
+    + '</div></div>';
+}
+
+async function tsDoInstall(){
+  const btn = document.getElementById('tsInstall'), msg = document.getElementById('tsInstallMsg');
+  btn.disabled = true; msg.className = 'ts-msg'; msg.innerHTML = ' <span class="ts-spin"></span> Installing (this can take a minute)&hellip;';
+  const d = await tsPost('install.php');
+  msg.className = 'ts-msg ' + (d.ok ? 'ok' : 'err'); msg.textContent = ' ' + (d.message || (d.ok ? 'Installed.' : 'Install failed.'));
+  btn.disabled = false;
+  if (d.ok) tsRefresh();
+}
+
+async function tsDoConnect(){
+  const btn = document.getElementById('tsConnect'), msg = document.getElementById('tsConnectMsg');
+  const host = (document.getElementById('tsHost')||{}).value || '';
+  const key  = (document.getElementById('tsKey')||{}).value || '';
+  const fd = new FormData(); fd.append('hostname', host.trim()); if (key.trim()) fd.append('authkey', key.trim());
+  btn.disabled = true; msg.className = 'ts-msg'; msg.innerHTML = ' <span class="ts-spin"></span> Starting&hellip;';
+  tsConnecting = true;
+  const d = await tsPost('connect.php', fd);
+  if (!d.ok){ msg.className = 'ts-msg err'; msg.textContent = ' ' + (d.message || 'Could not start.'); btn.disabled = false; tsConnecting = false; return; }
+  msg.className = 'ts-msg ok'; msg.textContent = ' ' + (d.message || 'Started.');
+  tsRefresh();
+}
+
+async function tsSimplePost(file, btn, verb){
+  const msg = document.getElementById('tsActMsg');
+  btn.disabled = true; if (msg){ msg.className='ts-msg'; msg.innerHTML = ' <span class="ts-spin"></span> ' + verb + '&hellip;'; }
+  const d = await tsPost(file);
+  if (msg){ msg.className = 'ts-msg ' + (d.ok?'ok':'err'); msg.textContent = ' ' + (d.message||''); }
+  btn.disabled = false; tsRefresh();
+}
+async function tsDoLogout(btn){
+  if (!confirm('Log this player out of your tailnet? You will need to authorize it again to reconnect.')) return;
+  tsConnecting = false;
+  tsSimplePost('logout.php', btn, 'Logging out');
+}
+
+async function tsRender(){
+  const st = await tsGet('status.php');
+  const body = document.getElementById('tsBody');
+  if (!st.installed){
+    const d = await tsGet('detect.php');
+    if (tsLastState !== 'notinstalled'){ body.innerHTML = renderNotInstalled(d); tsLastState='notinstalled'; }
+    return;
+  }
+  const connected = st.ipv4 && st.backendState === 'Running';
+  if (connected){
+    tsConnecting = false;
+    body.innerHTML = renderConnected(st); tsLastState = 'connected';
+    return;
+  }
+  // Not connected: show connect card (+ auth URL/QR when available). Re-render
+  // when the auth URL appears or state changes, but don't clobber the input the
+  // user is typing in unless we're swapping in the QR block.
+  const sig = 'connect:' + (st.authUrl ? '1' : '0') + ':' + (tsConnecting?'c':'');
+  if (tsLastState !== sig){
+    const hostInput = document.getElementById('tsHost');
+    if (hostInput) tsDefaultHost = hostInput.value;
+    body.innerHTML = renderConnect(st); tsLastState = sig;
+  }
+}
+
+function tsRefresh(){ tsRender(); }
+(async function loop(){
+  await tsRender();
+  setInterval(tsRender, 2500);
+})();
+</script>
