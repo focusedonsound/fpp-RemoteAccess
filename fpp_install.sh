@@ -1,5 +1,8 @@
 #!/bin/bash
-set -uo pipefail
+# Plain `set -e` (not -u/pipefail): stop on the first unhandled failure so a
+# broken step can't leave a half-install. Steps that may legitimately fail are
+# guarded with `|| true` / `|| log ...` below.
+set -e
 
 PLUGIN_ID="Tailscale"
 REPO="fpp-Tailscale"
@@ -62,7 +65,7 @@ fi
 # Scoped sudoers rule: the FPP web user (fpp) may run ONLY that one script as
 # root. Validated with visudo before being put in place; a bad file is discarded
 # so we never break sudo for the whole system.
-TMP_SUDO="$(mktemp 2>/dev/null)"
+TMP_SUDO="$(mktemp 2>/dev/null || true)"
 if [[ -n "$TMP_SUDO" ]]; then
     cat > "$TMP_SUDO" <<SUDO
 # fpp-Tailscale: allow the FPP web user to run ONLY the plugin's privileged

@@ -34,7 +34,6 @@ if (is_file($root . '/VERSION')) {
   #tsWrap h2{margin:0; font-size:1.3rem; line-height:1.1}
   #tsWrap .ts-ver{font-size:.75rem; color:var(--ts-muted); font-weight:600}
   #tsWrap .ts-sub{color:var(--ts-muted); font-size:.85rem; line-height:1.45; margin:.35rem 0 .2rem}
-  #tsWrap .ts-disc{color:var(--ts-muted); font-size:.72rem; line-height:1.4; margin:.1rem 0 1rem}
   #tsWrap .ts-card{border:1px solid var(--ts-line); border-radius:var(--bs-border-radius,.55rem); padding:16px 18px; background:var(--ts-card); margin:0 0 14px}
   #tsWrap .ts-row{display:flex; align-items:center; gap:10px; flex-wrap:wrap}
   #tsWrap .ts-kv{display:grid; grid-template-columns:auto 1fr auto; gap:8px 14px; align-items:center; margin:6px 0}
@@ -89,7 +88,6 @@ if (is_file($root . '/VERSION')) {
     <button class="btn btn-outline-secondary btn-sm" onclick="tsWizOpen(0)" style="flex:0 0 auto">&#9873; Setup guide</button>
   </div>
   <div class="ts-sub">Reach this player from anywhere over your own private Tailscale network &mdash; no port forwarding, no static IP. Authorize it once; it stays reachable at a stable address from your signed-in devices.</div>
-  <div class="ts-disc">Community integration &middot; not affiliated with, sponsored by, or endorsed by Tailscale Inc. &ldquo;Tailscale&rdquo; is a trademark of Tailscale Inc. You need a free Tailscale account; this plugin joins your existing tailnet.</div>
 
   <div id="tsBody">
     <div class="ts-card"><span class="ts-spin"></span> Loading status&hellip;</div>
@@ -284,10 +282,8 @@ function tsWizFlags(){
 function tsWizSteps(){
   const f = tsWizFlags();
   return [
-    { tag:'Step 1 of 5', title:'Create a free Tailscale account', done:false,
-      html:'You need a Tailscale account to connect this player &mdash; it&rsquo;s free for personal use. '
-         + 'You won&rsquo;t type a password here: you&rsquo;ll sign in on Tailscale&rsquo;s own page when you authorize the player in Step 4.<br><br>'
-         + '<a class="btn btn-primary btn-sm" href="https://tailscale.com/start" target="_blank" rel="noopener">Open tailscale.com/start &#8599;</a>'
+    { tag:'Step 1 of 5', title:'You&rsquo;ll need a Tailscale account', done:false,
+      html:'To connect this player you sign in to a Tailscale account. You won&rsquo;t type a password here &mdash; when you authorize the player in Step 4, a link opens the sign-in page, where you can sign in or create an account.'
          + '<div class="ts-note" style="margin-top:10px">Already have an account? Skip ahead.</div>' },
     { tag:'Step 2 of 5', title:'Install Tailscale on this player', done:f.installed,
       html:'On the main page, click <strong>Install Tailscale</strong>. It adds the official Tailscale client for your device '
