@@ -56,14 +56,37 @@ if (is_file($root . '/VERSION')) {
   #tsWrap .ts-spin{display:inline-block;width:14px;height:14px;border:2px solid var(--ts-line);border-top-color:var(--ts-brand);border-radius:50%;animation:tsspin .8s linear infinite;vertical-align:-2px}
   @keyframes tsspin{to{transform:rotate(360deg)}}
   #tsWrap .ts-btn-copy{font-size:.72rem;padding:2px 8px}
+
+  /* Setup walkthrough overlay. */
+  #tsWiz{position:fixed; inset:0; z-index:1080; display:none; align-items:center; justify-content:center; background:rgba(10,12,18,.55); padding:16px}
+  #tsWiz.open{display:flex}
+  #tsWiz .ts-wiz-card{background:var(--fpp-bg-card,var(--bs-body-bg,#fff)); color:var(--bs-body-color,#1f2430); border:1px solid var(--bs-border-color,#dee2e6); border-radius:14px; max-width:520px; width:100%; max-height:92vh; overflow:auto; box-shadow:0 18px 50px rgba(0,0,0,.4)}
+  #tsWiz .ts-wiz-top{display:flex; align-items:center; gap:12px; padding:16px 18px 6px}
+  #tsWiz .ts-wiz-top svg{width:30px;height:30px;flex:0 0 auto}
+  #tsWiz .ts-wiz-top h3{margin:0; font-size:1.1rem}
+  #tsWiz .ts-wiz-x{margin-left:auto; border:none; background:none; font-size:1.4rem; line-height:1; color:var(--bs-secondary-color,#6b7280); cursor:pointer}
+  #tsWiz .ts-wiz-dots{display:flex; gap:7px; padding:4px 18px 0}
+  #tsWiz .ts-wiz-dots i{width:22px; height:5px; border-radius:3px; background:var(--bs-border-color,#dee2e6)}
+  #tsWiz .ts-wiz-dots i.on{background:var(--bs-primary,#3b5bdb)}
+  #tsWiz .ts-wiz-dots i.done{background:var(--bs-success,#1e9e63)}
+  #tsWiz .ts-wiz-body{padding:14px 18px 4px}
+  #tsWiz .ts-wiz-step{font-size:.72rem; font-weight:700; letter-spacing:.05em; text-transform:uppercase; color:var(--bs-secondary-color,#6b7280)}
+  #tsWiz .ts-wiz-h{font-size:1.15rem; font-weight:700; margin:4px 0 8px; display:flex; align-items:center; gap:8px}
+  #tsWiz .ts-wiz-tick{color:var(--bs-success,#1e9e63); font-size:1rem}
+  #tsWiz .ts-wiz-txt{font-size:.92rem; line-height:1.55; color:var(--bs-body-color,#1f2430)}
+  #tsWiz .ts-wiz-txt a{font-weight:600}
+  #tsWiz .ts-wiz-foot{display:flex; align-items:center; gap:10px; padding:14px 18px 18px}
+  #tsWiz .ts-wiz-foot .spacer{flex:1 1 auto}
+  #tsWiz .ts-wiz-skip{font-size:.8rem; color:var(--bs-secondary-color,#6b7280); background:none; border:none; cursor:pointer; text-decoration:underline}
 </style>
 
 <div id="tsWrap">
   <div class="ts-head">
-    <svg class="ts-logo" viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor"><circle cx="5" cy="5" r="2.1" opacity=".35"/><circle cx="12" cy="5" r="2.1" opacity=".35"/><circle cx="19" cy="5" r="2.1" opacity=".35"/><circle cx="5" cy="12" r="2.1"/><circle cx="12" cy="12" r="2.1"/><circle cx="19" cy="12" r="2.1"/><circle cx="5" cy="19" r="2.1" opacity=".35"/><circle cx="12" cy="19" r="2.1"/><circle cx="19" cy="19" r="2.1" opacity=".35"/></g></svg>
-    <div>
+    <svg class="ts-logo" viewBox="0 0 128 128" aria-hidden="true" style="flex:0 0 auto"><rect width="128" height="128" rx="28" fill="#181b22"/><g stroke="#ffffff" stroke-opacity=".16" stroke-width="3"><line x1="64" y1="64" x2="36" y2="36"/><line x1="64" y1="64" x2="64" y2="36"/><line x1="64" y1="64" x2="92" y2="36"/><line x1="64" y1="64" x2="36" y2="64"/><line x1="64" y1="64" x2="92" y2="64"/><line x1="64" y1="64" x2="36" y2="92"/><line x1="64" y1="64" x2="64" y2="92"/><line x1="64" y1="64" x2="92" y2="92"/></g><g><circle cx="36" cy="36" r="13" fill="#1e9be0"/><circle cx="64" cy="36" r="13" fill="#2bb34b"/><circle cx="92" cy="36" r="13" fill="#f5dd00"/><circle cx="36" cy="64" r="13" fill="#e8833a"/><circle cx="64" cy="64" r="13" fill="#e2281c"/><circle cx="92" cy="64" r="13" fill="#e8833a"/><circle cx="36" cy="92" r="13" fill="#f5dd00"/><circle cx="64" cy="92" r="13" fill="#2bb34b"/><circle cx="92" cy="92" r="13" fill="#1e9be0"/></g></svg>
+    <div style="flex:1 1 auto">
       <h2>Tailscale VPN <span class="ts-ver"><?= $h($tsVersion) ?></span></h2>
     </div>
+    <button class="btn btn-outline-secondary btn-sm" onclick="tsWizOpen(0)" style="flex:0 0 auto">&#9873; Setup guide</button>
   </div>
   <div class="ts-sub">Reach this player from anywhere over your own private Tailscale network &mdash; no port forwarding, no static IP. Authorize it once; it stays reachable at a stable address from your signed-in devices.</div>
   <div class="ts-disc">Community integration &middot; not affiliated with, sponsored by, or endorsed by Tailscale Inc. &ldquo;Tailscale&rdquo; is a trademark of Tailscale Inc. You need a free Tailscale account; this plugin joins your existing tailnet.</div>
@@ -73,12 +96,33 @@ if (is_file($root . '/VERSION')) {
   </div>
 </div>
 
+<div id="tsWiz" role="dialog" aria-modal="true" onclick="if(event.target===this)tsWizClose()">
+  <div class="ts-wiz-card">
+    <div class="ts-wiz-top">
+      <svg viewBox="0 0 128 128" aria-hidden="true"><rect width="128" height="128" rx="28" fill="#181b22"/><g><circle cx="36" cy="36" r="13" fill="#1e9be0"/><circle cx="64" cy="36" r="13" fill="#2bb34b"/><circle cx="92" cy="36" r="13" fill="#f5dd00"/><circle cx="36" cy="64" r="13" fill="#e8833a"/><circle cx="64" cy="64" r="13" fill="#e2281c"/><circle cx="92" cy="64" r="13" fill="#e8833a"/><circle cx="36" cy="92" r="13" fill="#f5dd00"/><circle cx="64" cy="92" r="13" fill="#2bb34b"/><circle cx="92" cy="92" r="13" fill="#1e9be0"/></g></svg>
+      <h3>Set up Tailscale VPN</h3>
+      <button class="ts-wiz-x" aria-label="Close" onclick="tsWizClose()">&times;</button>
+    </div>
+    <div class="ts-wiz-dots" id="tsWizDots"></div>
+    <div class="ts-wiz-body" id="tsWizBody"></div>
+    <div class="ts-wiz-foot">
+      <button class="ts-wiz-skip" onclick="tsWizSkip()">Skip &amp; don&rsquo;t show again</button>
+      <span class="spacer"></span>
+      <button class="btn btn-outline-secondary" id="tsWizBack" onclick="tsWizNav(-1)">Back</button>
+      <button class="btn btn-primary" id="tsWizNext" onclick="tsWizNav(1)">Next</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const TS_PLUGIN = 'fpp-Tailscale';
 const tsUrl = (p) => 'plugin.php?plugin=' + TS_PLUGIN + '&nopage=1&page=www/' + p;
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let tsDefaultHost = <?= json_encode($hostname) ?>;
+let tsOnboardingSeen = <?= !empty($cfg['ui']['onboardingSeen']) ? 'true' : 'false' ?>;
 let tsPolling = false, tsConnecting = false, tsLastState = '';
+let tsStatus = null;        // latest /status.php result, for the wizard's live ticks
+let tsWizStep = 0, tsWizAutoChecked = false;
 
 async function tsGet(file){ const r = await fetch(tsUrl(file), {cache:'no-store'}); return r.json(); }
 async function tsPost(file, body){
@@ -229,8 +273,68 @@ async function tsDoLogout(btn){
   tsSimplePost('logout.php', btn, 'Logging out');
 }
 
+// ---- Setup walkthrough ----------------------------------------------------
+function tsWizFlags(){
+  const s = tsStatus || {};
+  const installed  = !!s.installed;
+  const connecting = !!s.authUrl;
+  const connected  = !!(s.ipv4 && s.backendState === 'Running');
+  return {installed, connecting, connected};
+}
+function tsWizSteps(){
+  const f = tsWizFlags();
+  return [
+    { tag:'Step 1 of 5', title:'Create a free Tailscale account', done:false,
+      html:'You need a Tailscale account to connect this player &mdash; it&rsquo;s free for personal use. '
+         + 'You won&rsquo;t type a password here: you&rsquo;ll sign in on Tailscale&rsquo;s own page when you authorize the player in Step 4.<br><br>'
+         + '<a class="btn btn-primary btn-sm" href="https://tailscale.com/start" target="_blank" rel="noopener">Open tailscale.com/start &#8599;</a>'
+         + '<div class="ts-note" style="margin-top:10px">Already have an account? Skip ahead.</div>' },
+    { tag:'Step 2 of 5', title:'Install Tailscale on this player', done:f.installed,
+      html:'On the main page, click <strong>Install Tailscale</strong>. It adds the official Tailscale client for your device '
+         + '(<span id="tsWizPlat">this device</span>) &mdash; no typing, just one button.'
+         + (f.installed ? '<div class="ts-note" style="margin-top:10px">&#10003; Already installed on this player.</div>' : '') },
+    { tag:'Step 3 of 5', title:'Name this player &amp; click Connect', done:(f.connecting||f.connected),
+      html:'Give the player a name (how it will appear in your Tailscale device list), then click <strong>Connect</strong>. '
+         + 'The name defaults to this player&rsquo;s hostname &mdash; change it if you like.' },
+    { tag:'Step 4 of 5', title:'Authorize this player', done:f.connected,
+      html:'A <strong>login link</strong> and a <strong>QR code</strong> will appear. Open the link on any device, or scan the QR with your phone, '
+         + 'sign in to your Tailscale account, and approve this device. That&rsquo;s a one-time step &mdash; you won&rsquo;t do it again to connect from outside.' },
+    { tag:'Step 5 of 5', title:'You&rsquo;re set', done:f.connected,
+      html:'Reach this player from any device signed in to your Tailscale account &mdash; open the FPP UI in a browser or SSH in &mdash; from anywhere, no port forwarding.<br><br>'
+         + '<div class="ts-note"><strong>Keep in mind:</strong> node keys expire (default 180 days) &mdash; just click Connect again, or disable key expiry for this node in the Tailscale admin console. After a major FPP OS upgrade, use <em>Repair install</em>.</div>' },
+  ];
+}
+function tsWizRender(){
+  const steps = tsWizSteps();
+  if (tsWizStep < 0) tsWizStep = 0;
+  if (tsWizStep >= steps.length) tsWizStep = steps.length - 1;
+  const s = steps[tsWizStep];
+  let dots = '';
+  steps.forEach((st, i) => { dots += '<i class="' + (i === tsWizStep ? 'on' : (st.done ? 'done' : '')) + '"></i>'; });
+  document.getElementById('tsWizDots').innerHTML = dots;
+  document.getElementById('tsWizBody').innerHTML =
+    '<div class="ts-wiz-step">' + s.tag + '</div>'
+    + '<div class="ts-wiz-h">' + s.title + (s.done ? ' <span class="ts-wiz-tick">&#10003;</span>' : '') + '</div>'
+    + '<div class="ts-wiz-txt">' + s.html + '</div>';
+  document.getElementById('tsWizBack').style.visibility = tsWizStep === 0 ? 'hidden' : 'visible';
+  document.getElementById('tsWizNext').textContent = (tsWizStep === steps.length - 1) ? 'Done' : 'Next';
+  // Fill the detected platform label if we have it.
+  const plat = document.getElementById('tsWizPlat');
+  if (plat) {
+    if (window.tsPlatform) plat.textContent = window.tsPlatform;
+    else tsGet('detect.php').then(d => { window.tsPlatform = (d && d.platform) || ''; const el = document.getElementById('tsWizPlat'); if (el && window.tsPlatform) el.textContent = window.tsPlatform; });
+  }
+}
+function tsWizOpen(step){ if (typeof step === 'number') tsWizStep = step; document.getElementById('tsWiz').classList.add('open'); tsWizRender(); }
+function tsWizClose(){ document.getElementById('tsWiz').classList.remove('open'); }
+function tsWizNav(d){ const n = tsWizSteps().length; if (tsWizStep + d >= n) { tsWizClose(); return; } tsWizStep = Math.max(0, tsWizStep + d); tsWizRender(); }
+async function tsWizSkip(){ tsOnboardingSeen = true; await tsPost('mark_onboarding_seen.php'); tsWizClose(); }
+function tsWizSuggestStep(){ const f = tsWizFlags(); if (!f.installed) return 0; if (f.connected) return 4; return f.connecting ? 3 : 2; }
+
 async function tsRender(){
   const st = await tsGet('status.php');
+  tsStatus = st;
+  if (document.getElementById('tsWiz').classList.contains('open')) tsWizRender();
   const body = document.getElementById('tsBody');
   if (!st.installed){
     const d = await tsGet('detect.php');
@@ -257,6 +361,8 @@ async function tsRender(){
 function tsRefresh(){ tsRender(); }
 (async function loop(){
   await tsRender();
+  // First-visit: open the walkthrough at the most useful step.
+  if (!tsOnboardingSeen && !tsWizAutoChecked) { tsWizAutoChecked = true; tsWizOpen(tsWizSuggestStep()); }
   setInterval(tsRender, 2500);
 })();
 </script>
