@@ -1,7 +1,7 @@
 <?php
-// fpp-Tailscale - "Tailscale VPN" status/connect page.
+// fpp-RemoteAccess - "Remote Access" status/connect page (Tailscale + Headscale).
 $cfg      = (function () {
-    $f = (getenv('MEDIADIR') ?: '/home/fpp/media') . '/plugindata/fpp-Tailscale/tailscale.json';
+    $f = (getenv('MEDIADIR') ?: '/home/fpp/media') . '/plugindata/fpp-RemoteAccess/remoteaccess.json';
     $c = is_file($f) ? json_decode(@file_get_contents($f), true) : [];
     return is_array($c) ? $c : [];
 })();
@@ -83,11 +83,11 @@ if (is_file($root . '/VERSION')) {
   <div class="ts-head">
     <svg class="ts-logo" viewBox="0 0 128 128" aria-hidden="true" style="flex:0 0 auto"><rect width="128" height="128" rx="28" fill="#181b22"/><g stroke="#ffffff" stroke-opacity=".16" stroke-width="3"><line x1="64" y1="64" x2="36" y2="36"/><line x1="64" y1="64" x2="64" y2="36"/><line x1="64" y1="64" x2="92" y2="36"/><line x1="64" y1="64" x2="36" y2="64"/><line x1="64" y1="64" x2="92" y2="64"/><line x1="64" y1="64" x2="36" y2="92"/><line x1="64" y1="64" x2="64" y2="92"/><line x1="64" y1="64" x2="92" y2="92"/></g><g><circle cx="36" cy="36" r="13" fill="#1e9be0"/><circle cx="64" cy="36" r="13" fill="#2bb34b"/><circle cx="92" cy="36" r="13" fill="#f5dd00"/><circle cx="36" cy="64" r="13" fill="#e8833a"/><circle cx="64" cy="64" r="13" fill="#e2281c"/><circle cx="92" cy="64" r="13" fill="#e8833a"/><circle cx="36" cy="92" r="13" fill="#f5dd00"/><circle cx="64" cy="92" r="13" fill="#2bb34b"/><circle cx="92" cy="92" r="13" fill="#1e9be0"/></g></svg>
     <div style="flex:1 1 auto">
-      <h2>Tailscale VPN <span class="ts-ver"><?= $h($tsVersion) ?></span></h2>
+      <h2>Remote Access <span class="ts-ver"><?= $h($tsVersion) ?></span></h2>
     </div>
     <button class="btn btn-outline-secondary btn-sm" onclick="tsWizOpen(0)" style="flex:0 0 auto">&#9873; Setup guide</button>
   </div>
-  <div class="ts-sub">Reach this player from anywhere over your own private Tailscale network &mdash; no port forwarding, no static IP. Authorize it once; it stays reachable at a stable address from your signed-in devices.</div>
+  <div class="ts-sub">Reach this player from anywhere over your own private mesh network &mdash; no port forwarding, no static IP. Works with <strong>Tailscale</strong> (hosted) or <strong>Headscale</strong> (self-hosted). Authorize it once; it stays reachable at a stable address from your signed-in devices.</div>
 
   <div id="tsBody">
     <div class="ts-card"><span class="ts-spin"></span> Loading status&hellip;</div>
@@ -98,7 +98,7 @@ if (is_file($root . '/VERSION')) {
   <div class="ts-wiz-card">
     <div class="ts-wiz-top">
       <svg viewBox="0 0 128 128" aria-hidden="true"><rect width="128" height="128" rx="28" fill="#181b22"/><g><circle cx="36" cy="36" r="13" fill="#1e9be0"/><circle cx="64" cy="36" r="13" fill="#2bb34b"/><circle cx="92" cy="36" r="13" fill="#f5dd00"/><circle cx="36" cy="64" r="13" fill="#e8833a"/><circle cx="64" cy="64" r="13" fill="#e2281c"/><circle cx="92" cy="64" r="13" fill="#e8833a"/><circle cx="36" cy="92" r="13" fill="#f5dd00"/><circle cx="64" cy="92" r="13" fill="#2bb34b"/><circle cx="92" cy="92" r="13" fill="#1e9be0"/></g></svg>
-      <h3>Set up Tailscale VPN</h3>
+      <h3>Set up Remote Access</h3>
       <button class="ts-wiz-x" aria-label="Close" onclick="tsWizClose()">&times;</button>
     </div>
     <div class="ts-wiz-dots" id="tsWizDots"></div>
@@ -113,10 +113,12 @@ if (is_file($root . '/VERSION')) {
 </div>
 
 <script>
-const TS_PLUGIN = 'fpp-Tailscale';
+const TS_PLUGIN = 'fpp-RemoteAccess';
 const tsUrl = (p) => 'plugin.php?plugin=' + TS_PLUGIN + '&nopage=1&page=www/' + p;
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let tsDefaultHost = <?= json_encode($hostname) ?>;
+let tsBackend = <?= json_encode($cfg['backend'] ?? 'tailscale') ?>;
+let tsLoginServer = <?= json_encode($cfg['loginServer'] ?? '') ?>;
 let tsOnboardingSeen = <?= !empty($cfg['ui']['onboardingSeen']) ? 'true' : 'false' ?>;
 let tsPolling = false, tsConnecting = false, tsLastState = '';
 let tsStatus = null;        // latest /status.php result, for the wizard's live ticks
@@ -149,7 +151,7 @@ function renderNotInstalled(d){
     '<div class="ts-msg err">This device/OS (' + esc(arch) + ') may not have a Tailscale package. Install will report if it cannot proceed.</div>';
   return '<div class="ts-card">'
     + '<div class="ts-row" style="justify-content:space-between">'
-    +   '<strong>Tailscale is not installed on this player yet</strong>'
+    +   '<strong>The VPN client is not installed on this player yet</strong>'
     +   '<span class="ts-pill ts-off"><span class="ts-dot"></span>not installed</span>'
     + '</div>'
     + '<div class="ts-note" style="margin:10px 0">Detected: <strong>' + esc(plat || 'this device') + '</strong>'
@@ -183,15 +185,27 @@ function renderConnect(st){
     +   '<span class="ts-pill ts-off"><span class="ts-dot"></span>not connected</span>'
     + '</div>'
     + '<div class="ts-kv" style="margin-top:12px">'
+    +   '<label class="ts-k" for="tsBackend">Network</label>'
+    +   '<select id="tsBackend" class="form-control" style="max-width:280px" onchange="tsBackendChange()">'
+    +     '<option value="tailscale"' + (tsBackend!=='headscale'?' selected':'') + '>Tailscale (hosted)</option>'
+    +     '<option value="headscale"' + (tsBackend==='headscale'?' selected':'') + '>Headscale (self-hosted)</option>'
+    +   '</select><span></span>'
+    + '</div>'
+    + '<div id="tsLsRow" class="ts-kv" style="' + (tsBackend==='headscale'?'':'display:none') + '">'
+    +   '<label class="ts-k" for="tsLogin">Headscale server</label>'
+    +   '<input id="tsLogin" class="form-control" style="max-width:360px" placeholder="https://headscale.example.com" value="' + esc(tsLoginServer) + '" spellcheck="false" autocapitalize="off">'
+    +   '<span></span>'
+    + '</div>'
+    + '<div class="ts-kv">'
     +   '<label class="ts-k" for="tsHost">Node name</label>'
     +   '<input id="tsHost" class="form-control" style="max-width:280px" value="' + esc(tsDefaultHost) + '" spellcheck="false">'
     +   '<span></span>'
     + '</div>'
-    + '<div class="ts-note" style="margin:2px 0 12px">This is how the player will appear in your Tailscale device list.</div>'
+    + '<div class="ts-note" style="margin:2px 0 12px">This is how the player will appear in your device list.</div>'
     + '<button id="tsConnect" class="btn btn-primary" onclick="tsDoConnect()">Connect</button>'
     + '<span id="tsConnectMsg" class="ts-msg"></span>'
     + '<details class="ts-adv" style="margin-top:14px"><summary>Advanced: use a pre-auth key instead</summary>'
-    +   '<div class="ts-note" style="margin:8px 0">Paste a pre-auth key from the Tailscale admin console to enroll without the login link. The key is used once and never stored on the player.</div>'
+    +   '<div class="ts-note" style="margin:8px 0">Paste a pre-auth key from your Tailscale or Headscale admin console to enroll without the login link. The key is used once and never stored on the player.</div>'
     +   '<input id="tsKey" class="form-control" style="max-width:420px" placeholder="tskey-auth-..." spellcheck="false" autocomplete="off">'
     + '</details>'
     + '</div>'
@@ -217,7 +231,7 @@ function renderConnected(st){
     +   '<span class="ts-k">Address</span><span class="ts-mono">' + esc(st.ipv4) + '</span>' + copyBtn(st.ipv4)
     +   (name ? '<span class="ts-k">Name</span><span class="ts-mono">' + esc(name) + '</span>' + copyBtn(name) : '')
     + '</div>'
-    + '<div class="ts-note" style="margin:8px 0 14px">Reach this player at the address or name above from any device signed in to your Tailscale account &mdash; the FPP UI at <span class="ts-mono">http://' + esc(st.ipv4) + '/</span>, or SSH.</div>'
+    + '<div class="ts-note" style="margin:8px 0 14px">Reach this player at the address or name above from any device signed in to your network (Tailscale or Headscale) &mdash; the FPP UI at <span class="ts-mono">http://' + esc(st.ipv4) + '/</span>, or SSH.</div>'
     + '<div class="ts-row">'
     +   '<button class="btn btn-outline-secondary" onclick="tsSimplePost(\'disconnect.php\',this,\'Disconnecting\')">Disconnect</button>'
     +   '<button class="btn btn-outline-secondary" onclick="tsSimplePost(\'repair.php\',this,\'Repairing\')">Repair install</button>'
@@ -230,7 +244,7 @@ function renderConnected(st){
 function cardNotes(){
   return '<div class="ts-card" style="background:var(--ts-bg)"><div class="ts-note">'
     + '<strong>Good to know.</strong> '
-    + 'Node keys expire per your Tailscale account setting (default 180 days); when that happens, just click Connect again. For an always-on show player you can disable key expiry for this node in the Tailscale admin console. '
+    + 'Node keys expire per your Tailscale/Headscale setting (Tailscale default 180 days); when that happens, just click Connect again. For an always-on show player you can disable key expiry for this node in your admin console. '
     + 'A major FPP OS upgrade can remove the client &mdash; use <em>Repair install</em>, then Connect if needed. '
     + 'If this player also runs another WireGuard/VPN tunnel, the two can fight over routes; run only one at a time.'
     + '</div></div>';
@@ -249,13 +263,29 @@ async function tsDoConnect(){
   const btn = document.getElementById('tsConnect'), msg = document.getElementById('tsConnectMsg');
   const host = (document.getElementById('tsHost')||{}).value || '';
   const key  = (document.getElementById('tsKey')||{}).value || '';
-  const fd = new FormData(); fd.append('hostname', host.trim()); if (key.trim()) fd.append('authkey', key.trim());
+  const be   = (document.getElementById('tsBackend')||{}).value || tsBackend || 'tailscale';
+  const ls   = ((document.getElementById('tsLogin')||{}).value || '').trim();
+  if (be === 'headscale' && !/^https:\/\/[A-Za-z0-9.\-]+/.test(ls)){
+    msg.className = 'ts-msg err'; msg.textContent = ' Enter your Headscale server URL (https://...).'; return;
+  }
+  const fd = new FormData();
+  fd.append('hostname', host.trim());
+  fd.append('backend', be);
+  if (be === 'headscale') fd.append('loginServer', ls);
+  if (key.trim()) fd.append('authkey', key.trim());
   btn.disabled = true; msg.className = 'ts-msg'; msg.innerHTML = ' <span class="ts-spin"></span> Starting&hellip;';
   tsConnecting = true;
   const d = await tsPost('connect.php', fd);
   if (!d.ok){ msg.className = 'ts-msg err'; msg.textContent = ' ' + (d.message || 'Could not start.'); btn.disabled = false; tsConnecting = false; return; }
   msg.className = 'ts-msg ok'; msg.textContent = ' ' + (d.message || 'Started.');
   tsRefresh();
+}
+
+function tsBackendChange(){
+  const b = (document.getElementById('tsBackend')||{}).value || 'tailscale';
+  tsBackend = b;
+  const r = document.getElementById('tsLsRow');
+  if (r) r.style.display = (b === 'headscale') ? '' : 'none';
 }
 
 async function tsSimplePost(file, btn, verb){
@@ -282,22 +312,22 @@ function tsWizFlags(){
 function tsWizSteps(){
   const f = tsWizFlags();
   return [
-    { tag:'Step 1 of 5', title:'You&rsquo;ll need a Tailscale account', done:false,
-      html:'To connect this player you sign in to a Tailscale account. You won&rsquo;t type a password here &mdash; when you authorize the player in Step 4, a link opens the sign-in page, where you can sign in or create an account.'
-         + '<div class="ts-note" style="margin-top:10px">Already have an account? Skip ahead.</div>' },
+    { tag:'Step 1 of 5', title:'You&rsquo;ll need a Tailscale account (or a Headscale server)', done:false,
+      html:'This plugin joins the player to a private mesh network. Most people use <strong>Tailscale</strong> (free hosted account); advanced users can point it at their own <strong>Headscale</strong> server instead. You won&rsquo;t type a password here &mdash; when you authorize the player in Step 4, a link opens the sign-in page.'
+         + '<div class="ts-note" style="margin-top:10px">Already set up? Skip ahead.</div>' },
     { tag:'Step 2 of 5', title:'Install Tailscale on this player', done:f.installed,
       html:'On the main page, click <strong>Install Tailscale</strong>. It adds the official Tailscale client for your device '
          + '(<span id="tsWizPlat">this device</span>) &mdash; no typing, just one button.'
          + (f.installed ? '<div class="ts-note" style="margin-top:10px">&#10003; Already installed on this player.</div>' : '') },
-    { tag:'Step 3 of 5', title:'Name this player &amp; click Connect', done:(f.connecting||f.connected),
-      html:'Give the player a name (how it will appear in your Tailscale device list), then click <strong>Connect</strong>. '
-         + 'The name defaults to this player&rsquo;s hostname &mdash; change it if you like.' },
+    { tag:'Step 3 of 5', title:'Choose network, name it &amp; click Connect', done:(f.connecting||f.connected),
+      html:'Pick <strong>Tailscale</strong> (hosted) or <strong>Headscale</strong> (enter your server URL), give the player a name '
+         + '(how it appears in your device list), then click <strong>Connect</strong>. The name defaults to this player&rsquo;s hostname.' },
     { tag:'Step 4 of 5', title:'Authorize this player', done:f.connected,
       html:'A <strong>login link</strong> and a <strong>QR code</strong> will appear. Open the link on any device, or scan the QR with your phone, '
-         + 'sign in to your Tailscale account, and approve this device. That&rsquo;s a one-time step &mdash; you won&rsquo;t do it again to connect from outside.' },
+         + 'sign in to your Tailscale or Headscale account, and approve this device. That&rsquo;s a one-time step &mdash; you won&rsquo;t do it again to connect from outside.' },
     { tag:'Step 5 of 5', title:'You&rsquo;re set', done:f.connected,
-      html:'Reach this player from any device signed in to your Tailscale account &mdash; open the FPP UI in a browser or SSH in &mdash; from anywhere, no port forwarding.<br><br>'
-         + '<div class="ts-note"><strong>Keep in mind:</strong> node keys expire (default 180 days) &mdash; just click Connect again, or disable key expiry for this node in the Tailscale admin console. After a major FPP OS upgrade, use <em>Repair install</em>.</div>' },
+      html:'Reach this player from any device signed in to your network &mdash; open the FPP UI in a browser or SSH in &mdash; from anywhere, no port forwarding.<br><br>'
+         + '<div class="ts-note"><strong>Keep in mind:</strong> node keys expire (Tailscale default 180 days) &mdash; just click Connect again, or disable key expiry for this node in your admin console. After a major FPP OS upgrade, use <em>Repair install</em>.</div>' },
   ];
 }
 function tsWizRender(){
@@ -350,6 +380,10 @@ async function tsRender(){
   if (tsLastState !== sig){
     const hostInput = document.getElementById('tsHost');
     if (hostInput) tsDefaultHost = hostInput.value;
+    const lsInput = document.getElementById('tsLogin');
+    if (lsInput) tsLoginServer = lsInput.value;
+    const beSel = document.getElementById('tsBackend');
+    if (beSel) tsBackend = beSel.value;
     body.innerHTML = renderConnect(st); tsLastState = sig;
   }
 }

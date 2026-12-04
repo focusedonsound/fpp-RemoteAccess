@@ -1,11 +1,21 @@
 <?php
-// Render a QR code (SVG) for a Tailscale login URL so the operator can scan it
-// with a phone standing at the player. Read-only; only encodes a validated
-// Tailscale authorization URL (qrencode never fetches it - it just draws text).
+// Render a QR code (SVG) for a login URL so the operator can scan it with a
+// phone standing at the player. Read-only; only encodes a validated Tailscale
+// or configured-Headscale authorization URL (qrencode never fetches it - it
+// just draws text).
+require __DIR__ . '/_lib.php';
 $data = (string)($_GET['data'] ?? '');
 
 $ok = preg_match('#^https://login\.tailscale\.com/[A-Za-z0-9/_\-]+$#', $data)
    || preg_match('#^https://[A-Za-z0-9.\-]+/a/[A-Za-z0-9]+$#', $data);
+// Also allow a URL on the configured Headscale/custom login server.
+if (!$ok) {
+    $origin = ts_login_server();
+    if ($origin !== '') {
+        $q = preg_quote($origin, '#');
+        $ok = (bool)preg_match('#^' . $q . '/[A-Za-z0-9/_\-]+$#', $data);
+    }
+}
 if (!$ok) {
     http_response_code(400);
     header('Content-Type: text/plain');

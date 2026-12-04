@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <rect width="128" height="128" rx="28" fill="#181b22"/>
-  <!-- faint mesh links: center node connected to all (Tailscale network motif) -->
+  <!-- faint mesh links: center node connected to all (mesh network motif) -->
   <g stroke="#ffffff" stroke-opacity="0.16" stroke-width="3">
     <line x1="64" y1="64" x2="36" y2="36"/><line x1="64" y1="64" x2="64" y2="36"/><line x1="64" y1="64" x2="92" y2="36"/>
     <line x1="64" y1="64" x2="36" y2="64"/><line x1="64" y1="64" x2="92" y2="64"/>
     <line x1="64" y1="64" x2="36" y2="92"/><line x1="64" y1="64" x2="64" y2="92"/><line x1="64" y1="64" x2="92" y2="92"/>
   </g>
-  <!-- Iconic Lightshows palette dots, arranged as a Tailscale-style 3x3 mesh -->
+  <!-- Iconic Lightshows palette dots, arranged as a 3x3 mesh -->
   <g>
     <circle cx="36" cy="36" r="13" fill="#1e9be0"/><circle cx="64" cy="36" r="13" fill="#2bb34b"/><circle cx="92" cy="36" r="13" fill="#f5dd00"/>
     <circle cx="36" cy="64" r="13" fill="#e8833a"/><circle cx="64" cy="64" r="13" fill="#e2281c"/><circle cx="92" cy="64" r="13" fill="#e8833a"/>

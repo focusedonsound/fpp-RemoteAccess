@@ -4,8 +4,8 @@
 # guarded with `|| true` / `|| log ...` below.
 set -e
 
-PLUGIN_ID="Tailscale"
-REPO="fpp-Tailscale"
+PLUGIN_ID="RemoteAccess"
+REPO="fpp-RemoteAccess"
 
 MEDIA_DIR="/home/fpp/media"
 CFG_DIR="${MEDIA_DIR}/plugindata/${REPO}"
@@ -13,8 +13,13 @@ STATE_DIR="${MEDIA_DIR}/plugins/${REPO}/state"
 LOG_DIR="${MEDIA_DIR}/logs"
 PLUGIN_SELF_DIR="${MEDIA_DIR}/plugins/${REPO}"
 
-SBIN_CTL="/usr/local/sbin/fpp-tailscale-ctl"
-SUDOERS_FILE="/etc/sudoers.d/fpp-tailscale"
+SBIN_CTL="/usr/local/sbin/fpp-remoteaccess-ctl"
+SUDOERS_FILE="/etc/sudoers.d/fpp-remoteaccess"
+
+# Old names from when this plugin was "fpp-Tailscale"; clean them up so an
+# in-place rename doesn't leave an orphaned root script + sudoers rule behind.
+OLD_SBIN_CTL="/usr/local/sbin/fpp-tailscale-ctl"
+OLD_SUDOERS_FILE="/etc/sudoers.d/fpp-tailscale"
 
 log() { echo "[$PLUGIN_ID] $*"; }
 ensure_dir() { [[ -d "$1" ]] || mkdir -p "$1"; }
@@ -37,12 +42,19 @@ else
 fi
 
 # Seed default config on first install (never overwrite an existing one).
-CFG_FILE="${CFG_DIR}/tailscale.json"
+CFG_FILE="${CFG_DIR}/remoteaccess.json"
+# Migrate a config from the old plugin name if present and the new one isn't.
+OLD_CFG_FILE="${MEDIA_DIR}/plugindata/fpp-Tailscale/tailscale.json"
+if [[ ! -f "$CFG_FILE" && -f "$OLD_CFG_FILE" ]]; then
+    cp -p "$OLD_CFG_FILE" "$CFG_FILE" 2>/dev/null && log "Migrated config from fpp-Tailscale"
+fi
 if [[ ! -f "$CFG_FILE" ]]; then
     DEF_HOST="$(hostname 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9-' | sed 's/^-*//;s/-*$//' | cut -c1-63)"
     [[ -n "$DEF_HOST" ]] || DEF_HOST="fpp-player"
     cat > "$CFG_FILE" <<JSON
 {
+  "backend": "tailscale",
+  "loginServer": "",
   "hostname": "${DEF_HOST}",
   "ui": { "onboardingSeen": false }
 }
@@ -68,8 +80,8 @@ fi
 TMP_SUDO="$(mktemp 2>/dev/null || true)"
 if [[ -n "$TMP_SUDO" ]]; then
     cat > "$TMP_SUDO" <<SUDO
-# fpp-Tailscale: allow the FPP web user to run ONLY the plugin's privileged
-# control script (install/up/down/logout/status/repair). Tailscale control
+# fpp-RemoteAccess: allow the FPP web user to run ONLY the plugin's privileged
+# control script (install/up/down/logout/status/repair). VPN client control
 # requires root; every verb and argument is re-validated inside the script.
 fpp ALL=(root) NOPASSWD: ${SBIN_CTL}
 SUDO
@@ -84,9 +96,16 @@ SUDO
     rm -f "$TMP_SUDO"
 fi
 
+# Remove the old-named root script + sudoers rule if this is a rename-in-place
+# from fpp-Tailscale (the new ones were just installed above).
+if [[ -e "$OLD_SBIN_CTL" || -e "$OLD_SUDOERS_FILE" ]]; then
+    rm -f "$OLD_SBIN_CTL" "$OLD_SUDOERS_FILE" 2>/dev/null \
+        && log "Removed old fpp-Tailscale control script + sudoers rule" || true
+fi
+
 # The web UI (PHP) and the detached login run as fpp; hand data/state to fpp.
 if id fpp >/dev/null 2>&1; then
     chown -R fpp:fpp "$CFG_DIR" "$STATE_DIR" 2>/dev/null || true
 fi
 
-log "${REPO} installed. Open the 'Tailscale VPN' page under the Status/Content menu to connect this player."
+log "${REPO} installed. Open the 'Remote Access' page under the Status menu to connect this player."

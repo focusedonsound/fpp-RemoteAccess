@@ -1,12 +1,15 @@
 #!/bin/bash
 set -uo pipefail
 
-PLUGIN_ID="Tailscale"
-REPO="fpp-Tailscale"
+PLUGIN_ID="RemoteAccess"
+REPO="fpp-RemoteAccess"
 MEDIA_DIR="/home/fpp/media"
 STATE_DIR="${MEDIA_DIR}/plugins/${REPO}/state"
-SBIN_CTL="/usr/local/sbin/fpp-tailscale-ctl"
-SUDOERS_FILE="/etc/sudoers.d/fpp-tailscale"
+SBIN_CTL="/usr/local/sbin/fpp-remoteaccess-ctl"
+SUDOERS_FILE="/etc/sudoers.d/fpp-remoteaccess"
+# Old names (pre-rename) cleaned up too, in case an upgrade left them.
+OLD_SBIN_CTL="/usr/local/sbin/fpp-tailscale-ctl"
+OLD_SUDOERS_FILE="/etc/sudoers.d/fpp-tailscale"
 
 log() { echo "[$PLUGIN_ID] $*"; }
 
@@ -17,12 +20,12 @@ if [[ -f "${STATE_DIR}/up.pid" ]]; then
     rm -f "${STATE_DIR}/up.pid"
 fi
 
-# Remove the privileged entrypoint and the scoped sudoers rule.
-rm -f "$SBIN_CTL" 2>/dev/null || true
-rm -f "$SUDOERS_FILE" 2>/dev/null || true
+# Remove the privileged entrypoint and the scoped sudoers rule (new + old names).
+rm -f "$SBIN_CTL" "$OLD_SBIN_CTL" 2>/dev/null || true
+rm -f "$SUDOERS_FILE" "$OLD_SUDOERS_FILE" 2>/dev/null || true
 
-# Intentionally DO NOT remove the Tailscale package or log the node out: the
-# operator stays in control of this node from their Tailscale admin console, and
+# Intentionally DO NOT remove the VPN client or log the node out: the operator
+# stays in control of this node from their Tailscale/Headscale admin console, and
 # tailscaled keeps the player reachable until they choose otherwise. Settings in
-# plugindata/fpp-Tailscale/ are left intact so reinstalling keeps them.
-log "${REPO} uninstalled. The Tailscale client was left installed and the node still belongs to your tailnet - remove it from the Tailscale admin console if you want it gone. Your settings in plugindata/${REPO}/ were left intact."
+# plugindata/${REPO}/ are left intact so reinstalling keeps them.
+log "${REPO} uninstalled. The VPN client was left installed and the node still belongs to your network - remove it from your Tailscale/Headscale admin console if you want it gone. Your settings in plugindata/${REPO}/ were left intact."

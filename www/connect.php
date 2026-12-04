@@ -9,8 +9,12 @@
 require __DIR__ . '/_lib.php';
 ts_require_post();
 
-$hostname = trim((string)($_POST['hostname'] ?? ''));
-$authkey  = trim((string)($_POST['authkey'] ?? ''));
+$hostname    = trim((string)($_POST['hostname'] ?? ''));
+$authkey     = trim((string)($_POST['authkey'] ?? ''));
+$backend     = trim((string)($_POST['backend'] ?? ''));
+$loginServer = trim((string)($_POST['loginServer'] ?? ''));
+
+$cfg = ts_read_cfg();
 
 // Validate / default the hostname (Tailscale label rules).
 if ($hostname !== '') {
@@ -18,20 +22,38 @@ if ($hostname !== '') {
         ts_send_json(['ok' => false, 'message' => 'Invalid node name. Use letters, digits and hyphens (up to 63 characters).']);
     }
 } else {
-    $cfg = ts_read_cfg();
     $hostname = $cfg['hostname'] ?? 'fpp-player';
 }
 
-// Persist the chosen hostname (not a secret).
-$cfg = ts_read_cfg();
-$cfg['hostname'] = $hostname;
+// Backend: tailscale (hosted) or headscale (self-hosted, needs a login server).
+if ($backend === '') $backend = $cfg['backend'] ?? 'tailscale';
+if ($backend !== 'tailscale' && $backend !== 'headscale') $backend = 'tailscale';
+
+if ($backend === 'headscale') {
+    if ($loginServer === '') $loginServer = $cfg['loginServer'] ?? '';
+    if (!preg_match('#^https://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~/\-]*)?$#', $loginServer)) {
+        ts_send_json(['ok' => false, 'message' => 'Enter your Headscale server URL, e.g. https://headscale.example.com']);
+    }
+} else {
+    $loginServer = '';
+}
+
+// Persist the chosen backend/server/hostname (none of these are secrets).
+$cfg['backend']     = $backend;
+$cfg['loginServer'] = $loginServer;
+$cfg['hostname']    = $hostname;
 ts_write_cfg($cfg);
 
 $args = ['up', '--hostname=' . $hostname];
+if ($loginServer !== '') $args[] = '--loginserver=' . $loginServer;
 
 if ($authkey !== '') {
-    if (!preg_match('/^tskey-[A-Za-z0-9._-]+$/', $authkey)) {
-        ts_send_json(['ok' => false, 'message' => 'That does not look like a Tailscale auth key (they start with "tskey-").']);
+    // Tailscale keys start with tskey-; Headscale keys are freer-form.
+    $keyOk = ($backend === 'headscale')
+        ? (bool)preg_match('/^[A-Za-z0-9._-]{6,}$/', $authkey)
+        : (bool)preg_match('/^tskey-[A-Za-z0-9._-]+$/', $authkey);
+    if (!$keyOk) {
+        ts_send_json(['ok' => false, 'message' => 'That does not look like a valid pre-auth key.']);
     }
     $dir = ts_state();
     @mkdir($dir, 0700, true);

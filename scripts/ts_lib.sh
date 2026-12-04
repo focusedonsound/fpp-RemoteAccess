@@ -1,14 +1,17 @@
 #!/bin/bash
-# Shared helpers for fpp-Tailscale. Source this; don't execute it.
+# Shared helpers for fpp-RemoteAccess. Source this; don't execute it.
 # shellcheck shell=bash
 #
 # Deliberately small and dependency-light so it works on every FPP target
 # (Pi, BBB, PocketBeagle / PocketBeagle 2 / Industrial, Armbian, Debian).
+#
+# Both backends (Tailscale, Headscale) use the SAME tailscale/tailscaled client;
+# Headscale differs only by pointing `tailscale up` at a self-hosted login server.
 
 TS_MEDIA_DIR="${MEDIADIR:-/home/fpp/media}"
-TS_REPO="fpp-Tailscale"
+TS_REPO="fpp-RemoteAccess"
 TS_CFG_DIR="${TS_MEDIA_DIR}/plugindata/${TS_REPO}"
-TS_CFG_FILE="${TS_CFG_DIR}/tailscale.json"
+TS_CFG_FILE="${TS_CFG_DIR}/remoteaccess.json"
 TS_SELF_DIR="${TS_MEDIA_DIR}/plugins/${TS_REPO}"
 TS_STATE_DIR="${TS_SELF_DIR}/state"
 TS_LOG_FILE="${TS_MEDIA_DIR}/logs/plugin-${TS_REPO}.log"

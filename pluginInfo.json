@@ -1,23 +1,23 @@
 {
-  "repoName": "fpp-Tailscale",
-  "name": "Tailscale VPN",
+  "repoName": "fpp-RemoteAccess",
+  "name": "Remote Access",
   "author": "Nick Scilingo",
-  "description": "Reach your show player from anywhere - no port forwarding, no static IP, no router changes - by joining it to your private Tailscale network (tailnet) from the FPP web UI. Click Connect, authorize the player once (a login link plus a scannable QR code appear right on the page), and from then on the player stays reachable at its stable tailnet address from any of your own signed-in devices. Works even behind CGNAT or a landlord's router. This plugin installs and manages the official Tailscale client for you and shows live status (your tailnet address, this node's name, and your other devices); it never opens an inbound port on your player. The auth secret you enter is used once to enroll the player and is never stored. This is a community integration and is not affiliated with, sponsored by, or endorsed by Tailscale Inc.; \"Tailscale\" is a trademark of Tailscale Inc. You need a Tailscale account - the plugin joins your existing tailnet, it does not create an account for you.",
-  "homeURL": "https://github.com/focusedonsound/fpp-Tailscale",
-  "srcURL": "https://github.com/focusedonsound/fpp-Tailscale.git",
-  "bugURL": "https://github.com/focusedonsound/fpp-Tailscale/issues",
-  "iconURL": "https://raw.githubusercontent.com/focusedonsound/fpp-Tailscale/master/icon.png",
+  "description": "Reach your show player from anywhere - no port forwarding, no static IP, no router changes - by joining it to your own private mesh network from the FPP web UI. Works with Tailscale (free hosted) or Headscale (self-hosted); pick the network, click Connect, and authorize the player once (a login link plus a scannable QR code appear right on the page). From then on the player stays reachable at a stable address from any of your signed-in devices, even behind CGNAT or a landlord's router. This plugin installs and manages the official Tailscale client (Headscale uses the same client pointed at your own server) and shows live status - your address, this node's name, and your other devices; it never opens an inbound port on your player. The auth secret you enter is used once to enroll the player and is never stored. Community integration, not affiliated with, sponsored by, or endorsed by Tailscale Inc.; \"Tailscale\" is a trademark of Tailscale Inc. You bring your own Tailscale account or Headscale server - the plugin joins your existing network, it does not create an account for you.",
+  "homeURL": "https://github.com/focusedonsound/fpp-RemoteAccess",
+  "srcURL": "https://github.com/focusedonsound/fpp-RemoteAccess.git",
+  "bugURL": "https://github.com/focusedonsound/fpp-RemoteAccess/issues",
+  "iconURL": "https://raw.githubusercontent.com/focusedonsound/fpp-RemoteAccess/master/icon.png",
   "allowUpdates": 1,
   "releaseNotesStyle": "gitRelease",
   "minMemoryMB": 256,
   "minCpuCores": 1,
   "privacy": {
-    "summary": "Manages the official Tailscale client so you can reach this player over your own private Tailscale network. No inbound port is opened; the secret you enter to enroll it is used once and not stored.",
+    "summary": "Manages the Tailscale client so you can reach this player over your own private mesh (Tailscale or self-hosted Headscale). No inbound port is opened; the enroll secret is used once and not stored.",
     "sends": [
       {
-        "to": "Tailscale coordination servers and DERP relays (login/controlplane.tailscale.com), operated by Tailscale Inc.",
+        "to": "Your chosen control server: Tailscale's coordination/DERP servers (default), or your own Headscale server if you configure one.",
         "what": "Node keys, endpoints, OS/version, account authorization. Device traffic is end-to-end encrypted.",
-        "why": "to authenticate the player to your tailnet and route encrypted connections between your own devices",
+        "why": "to authenticate the player to your network and route encrypted connections between your own devices",
         "alwaysOn": true
       }
     ],
@@ -27,7 +27,7 @@
         "about": "operator",
         "keptDays": null,
         "canDelete": true,
-        "where": "plugindata/fpp-Tailscale/tailscale.json (mode 600)"
+        "where": "plugindata/fpp-RemoteAccess/remoteaccess.json (mode 600)"
       },
       {
         "what": "The Tailscale client's own node state (node key, tailnet identity).",
@@ -45,7 +45,7 @@
       { "kind": "privilege", "what": "Adds a scoped /etc/sudoers.d rule letting the fpp user run only this plugin's root control script; removed on uninstall." }
     ],
     "closedCode": false,
-    "other": "This plugin is a management wrapper around the official Tailscale client (https://tailscale.com). All VPN functionality, key management, NAT traversal, and data handling are performed by Tailscale's own software and services under Tailscale Inc.'s terms and privacy policy; this plugin does not proxy, inspect, or store your network traffic. remoteAccess is reported as 'tunnel' because the plugin's purpose is to make the player reachable over your private tailnet - but only to devices you have authorized on your own Tailscale account, and never via an inbound port on the player (Tailscale connections are outbound/coordinated). To the Tailscale servers the client sends this node's public keys, endpoints, OS/version and your account authorization; traffic between your own devices is end-to-end encrypted (WireGuard). The plugin configures tailscaled with --no-logs-no-support, which disables uploading the client's logs to Tailscale. The enrollment secret (interactive login URL or a pre-auth key) is used a single time to authorize the node and is not written to disk by the plugin; what keeps the player on the tailnet afterward is the node identity that tailscaled stores in /var/lib/tailscale. The privilege change is a single /etc/sudoers.d/fpp-tailscale rule allowing the unprivileged fpp web user to run ONLY one root-owned control script (/usr/local/sbin/fpp-tailscale-ctl), which re-validates every action; fpp_uninstall.sh removes both that rule and the script. A major FPP OS upgrade can wipe tailscaled's state and the installed package; the plugin provides a one-click Repair/Reconnect to recover. Node keys expire per your Tailscale account setting (default 180 days), after which a one-click re-auth is needed; always-on show operators may disable key expiry for the node in the Tailscale admin console. Uninstalling the plugin leaves plugindata/fpp-Tailscale/ in place; it does not automatically remove the Tailscale package or log the node out, so you remain in control of the node from your Tailscale admin console."
+    "other": "This plugin is a management wrapper around the official Tailscale client (https://tailscale.com). You choose the control plane: Tailscale's hosted coordination servers (default), or your own self-hosted Headscale server (https://headscale.net) by entering its URL - in which case node authentication and coordination go to YOUR server instead of Tailscale's. Either way the same open-source tailscale/tailscaled client does all VPN functionality, key management, NAT traversal, and data handling; this plugin does not proxy, inspect, or store your network traffic. remoteAccess is reported as 'tunnel' because the plugin's purpose is to make the player reachable over your private mesh - but only to devices you have authorized on your own account/server, and never via an inbound port on the player (connections are outbound/coordinated). To the Tailscale servers the client sends this node's public keys, endpoints, OS/version and your account authorization; traffic between your own devices is end-to-end encrypted (WireGuard). The plugin configures tailscaled with --no-logs-no-support, which disables uploading the client's logs to Tailscale. The enrollment secret (interactive login URL or a pre-auth key) is used a single time to authorize the node and is not written to disk by the plugin; what keeps the player on the tailnet afterward is the node identity that tailscaled stores in /var/lib/tailscale. The privilege change is a single /etc/sudoers.d/fpp-tailscale rule allowing the unprivileged fpp web user to run ONLY one root-owned control script (/usr/local/sbin/fpp-tailscale-ctl), which re-validates every action; fpp_uninstall.sh removes both that rule and the script. A major FPP OS upgrade can wipe tailscaled's state and the installed package; the plugin provides a one-click Repair/Reconnect to recover. Node keys expire per your Tailscale account setting (default 180 days), after which a one-click re-auth is needed; always-on show operators may disable key expiry for the node in the Tailscale admin console. Uninstalling the plugin leaves plugindata/fpp-RemoteAccess/ in place; it does not automatically remove the client package or log the node out, so you remain in control of the node from your Tailscale/Headscale admin console."
   },
   "versions": [
     {

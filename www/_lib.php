@@ -1,12 +1,12 @@
 <?php
-// Shared helpers for the fpp-Tailscale PHP endpoints.
+// Shared helpers for the fpp-RemoteAccess PHP endpoints.
 
-const TS_REPO      = 'fpp-Tailscale';
-const TS_SBIN_CTL  = '/usr/local/sbin/fpp-tailscale-ctl';
+const TS_REPO      = 'fpp-RemoteAccess';
+const TS_SBIN_CTL  = '/usr/local/sbin/fpp-remoteaccess-ctl';
 
 function ts_media()   { return getenv('MEDIADIR') ?: '/home/fpp/media'; }
 function ts_cfg_dir() { return ts_media() . '/plugindata/' . TS_REPO; }
-function ts_cfg_file(){ return ts_cfg_dir() . '/tailscale.json'; }
+function ts_cfg_file(){ return ts_cfg_dir() . '/remoteaccess.json'; }
 function ts_state()   { return ts_media() . '/plugins/' . TS_REPO . '/state'; }
 
 function ts_send_json($arr, $code = 200) {
@@ -90,12 +90,26 @@ function ts_status_raw() {
     return is_array($j) ? $j : [];
 }
 
+// Origin (scheme://host[:port]) of the configured Headscale/custom login server,
+// or '' for the default Tailscale backend. Used to validate/scrape its login URLs.
+function ts_login_server() {
+    $cfg = ts_read_cfg();
+    $ls = isset($cfg['loginServer']) ? trim((string)$cfg['loginServer']) : '';
+    return ($ls !== '' && preg_match('#^https?://[A-Za-z0-9.\-]+(:\d{1,5})?#', $ls, $m)) ? $m[0] : '';
+}
+
 // Last-resort login-URL recovery: scrape the detached `tailscale up` output.
 function ts_scrape_auth_url() {
     $f = ts_state() . '/up.out';
     if (!is_file($f)) return '';
     $txt = (string)@file_get_contents($f);
     if (preg_match('#https://login\.tailscale\.com/[A-Za-z0-9/_\-]+#', $txt, $m)) return $m[0];
+    // Headscale / custom control server: match a URL on the configured origin.
+    $origin = ts_login_server();
+    if ($origin !== '') {
+        $q = preg_quote($origin, '#');
+        if (preg_match('#' . $q . '/[A-Za-z0-9/_\-]+#', $txt, $m)) return $m[0];
+    }
     if (preg_match('#https://[A-Za-z0-9.\-]+/a/[A-Za-z0-9]+#', $txt, $m)) return $m[0];
     return '';
 }

@@ -1,4 +1,9 @@
-# fpp-Tailscale — Design
+# fpp-RemoteAccess — Design
+
+> Renamed from **fpp-Tailscale** (2026-12-04) when broadened to a multi-backend
+> remote-access plugin. Tailscale is the flagship backend; **Headscale** is supported
+> via the same client (`--login-server`). ZeroTier / NetBird are roadmap. Historical
+> references to "fpp-Tailscale" / "tailnet" below predate the rename.
 
 **Repo:** `fpp-Tailscale` (focusedonsound)
 **Plugin display name:** "Tailscale VPN"

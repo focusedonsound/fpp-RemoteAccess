@@ -4,7 +4,7 @@
 
 $menuEntries = Array(
 	Array(
-		'text' => 'Tailscale VPN',
+		'text' => 'Remote Access',
 		'type' => 'status',
 		'page' => 'www/index.php',
 		'wrap' => 1

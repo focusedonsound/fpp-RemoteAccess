@@ -1,34 +1,34 @@
 #!/bin/bash
-# fpp-Tailscale privileged control entrypoint.
+# fpp-RemoteAccess privileged control entrypoint.
 #
 # SECURITY MODEL
 #   This script is the ONLY thing the FPP web user (fpp) may run as root, via a
-#   scoped /etc/sudoers.d/fpp-tailscale entry. fpp_install.sh copies it verbatim
-#   to a ROOT-OWNED location (/usr/local/sbin/fpp-tailscale-ctl, root:root 0755)
+#   scoped /etc/sudoers.d/fpp-remoteaccess entry. fpp_install.sh copies it verbatim
+#   to a ROOT-OWNED location (/usr/local/sbin/fpp-remoteaccess-ctl, root:root 0755)
 #   and the sudoers rule allowlists THAT path. It therefore sources nothing from
 #   the plugin directory (which fpp can write) - everything it needs is inline -
 #   so the fpp user cannot alter what runs as root. Every verb is fixed and every
 #   argument is validated here, not trusted from the caller.
 #
-# Usage (as root, normally via sudo -n /usr/local/sbin/fpp-tailscale-ctl <verb>):
+# Usage (as root, normally via sudo -n /usr/local/sbin/fpp-remoteaccess-ctl <verb>):
 #   detect
 #   install
 #   repair
-#   up    --hostname=<label> [--authkeyfile=<path>]
+#   up    --hostname=<label> [--loginserver=<url>] [--authkeyfile=<path>]
 #   down
 #   logout
 #   status
 set -uo pipefail
 
 MEDIA_DIR="/home/fpp/media"
-STATE_DIR="${MEDIA_DIR}/plugins/fpp-Tailscale/state"
-LOG_FILE="${MEDIA_DIR}/logs/plugin-fpp-Tailscale.log"
+STATE_DIR="${MEDIA_DIR}/plugins/fpp-RemoteAccess/state"
+LOG_FILE="${MEDIA_DIR}/logs/plugin-fpp-RemoteAccess.log"
 UP_OUT="${STATE_DIR}/up.out"
 UP_PID="${STATE_DIR}/up.pid"
 KEYRING="/usr/share/keyrings/tailscale-archive-keyring.gpg"
 APT_LIST="/etc/apt/sources.list.d/tailscale.list"
 
-log() { mkdir -p "${MEDIA_DIR}/logs" 2>/dev/null || true; echo "[$(date '+%F %T')] [fpp-Tailscale ctl] $*" >> "$LOG_FILE" 2>/dev/null || true; }
+log() { mkdir -p "${MEDIA_DIR}/logs" 2>/dev/null || true; echo "[$(date '+%F %T')] [fpp-RemoteAccess ctl] $*" >> "$LOG_FILE" 2>/dev/null || true; }
 die() { log "ERROR: $*"; printf '{"ok":false,"message":%s}\n' "$(json_str "$*")"; exit 1; }
 json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/ /g' | awk 'BEGIN{printf"\""}{printf"%s",$0}END{printf"\""}'; }
 
@@ -57,11 +57,12 @@ kill_up() {
 VERB="${1:-}"; shift || true
 
 # Parse only the flags we expect; ignore anything else.
-HOSTNAME_ARG=""; AUTHKEYFILE=""
+HOSTNAME_ARG=""; AUTHKEYFILE=""; LOGINSERVER_ARG=""
 for a in "$@"; do
     case "$a" in
         --hostname=*)    HOSTNAME_ARG="${a#--hostname=}" ;;
         --authkeyfile=*) AUTHKEYFILE="${a#--authkeyfile=}" ;;
+        --loginserver=*) LOGINSERVER_ARG="${a#--loginserver=}" ;;
     esac
 done
 
@@ -72,6 +73,18 @@ if [[ -n "$HOSTNAME_ARG" ]]; then
         valid_host="$HOSTNAME_ARG"
     else
         die "invalid hostname (use letters, digits and hyphens, up to 63 characters)"
+    fi
+fi
+
+# Validate the optional login server (Headscale / custom control server). Empty
+# means the default Tailscale coordination server. Conservative charset so it is
+# safe to embed in the single-quoted detached command below.
+LOGINSERVER=""
+if [[ -n "$LOGINSERVER_ARG" ]]; then
+    if [[ "$LOGINSERVER_ARG" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]; then
+        LOGINSERVER="$LOGINSERVER_ARG"
+    else
+        die "invalid login server URL (expected https://your-headscale-host)"
     fi
 fi
 
@@ -167,9 +180,12 @@ case "$VERB" in
             [[ -f "$AUTHKEYFILE" ]] || die "auth key file not found"
             key="$(cat "$AUTHKEYFILE" 2>/dev/null)"
             shred -u "$AUTHKEYFILE" 2>/dev/null || rm -f "$AUTHKEYFILE"
-            [[ "$key" =~ ^tskey-[A-Za-z0-9._-]+$ ]] || die "that does not look like a Tailscale auth key"
-            log "up: authenticating with pre-auth key, hostname=$valid_host"
-            if tailscale up --authkey="$key" --operator=fpp --hostname="$valid_host" --timeout=45s >>"$LOG_FILE" 2>&1; then
+            # Tailscale keys look like tskey-...; Headscale keys are freer-form.
+            # Require a safe charset only (no shell metacharacters).
+            [[ "$key" =~ ^[A-Za-z0-9._-]+$ ]] || die "that does not look like a valid auth key"
+            ls_flag=(); [[ -n "$LOGINSERVER" ]] && ls_flag=(--login-server="$LOGINSERVER")
+            log "up: authenticating with pre-auth key, hostname=$valid_host${LOGINSERVER:+, login-server=$LOGINSERVER}"
+            if tailscale up --authkey="$key" "${ls_flag[@]}" --operator=fpp --hostname="$valid_host" --timeout=45s >>"$LOG_FILE" 2>&1; then
                 chown_fpp
                 printf '{"ok":true,"authMethod":"authkey","message":"Connected."}\n'
             else
@@ -182,10 +198,11 @@ case "$VERB" in
             # up.out and blocks until the operator authorizes the node. --operator
             # grants the fpp user control afterward, so status/down run without sudo.
             : > "$UP_OUT"
-            setsid bash -c "tailscale up --operator=fpp --hostname='$valid_host' >>'$UP_OUT' 2>&1" </dev/null >/dev/null 2>&1 &
+            ls_arg=""; [[ -n "$LOGINSERVER" ]] && ls_arg="--login-server='$LOGINSERVER'"
+            setsid bash -c "tailscale up --operator=fpp --hostname='$valid_host' $ls_arg >>'$UP_OUT' 2>&1" </dev/null >/dev/null 2>&1 &
             echo $! > "$UP_PID"
             chown_fpp
-            log "up: interactive login started (pid=$(cat "$UP_PID" 2>/dev/null)), hostname=$valid_host"
+            log "up: interactive login started (pid=$(cat "$UP_PID" 2>/dev/null)), hostname=$valid_host${LOGINSERVER:+, login-server=$LOGINSERVER}"
             printf '{"ok":true,"authMethod":"login","message":"Authorization started; waiting for the login link."}\n'
         fi
         ;;
