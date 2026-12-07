@@ -10,14 +10,18 @@
 #   so the fpp user cannot alter what runs as root. Every verb is fixed and every
 #   argument is validated here, not trusted from the caller.
 #
+# Backends (all use their own official client; Headscale reuses the Tailscale one):
+#   tailscale | headscale | zerotier | netbird
+#
 # Usage (as root, normally via sudo -n /usr/local/sbin/fpp-remoteaccess-ctl <verb>):
-#   detect
-#   install
-#   repair
-#   up    --hostname=<label> [--loginserver=<url>] [--authkeyfile=<path>]
-#   down
-#   logout
-#   status
+#   detect  --backend=<b>
+#   install --backend=<b>
+#   repair  --backend=<b>
+#   up      --backend=<b> [--hostname=<label>] [--loginserver=<url>]
+#                         [--managementurl=<url>] [--networkid=<16hex>] [--authkeyfile=<path>]
+#   down    --backend=<b> [--networkid=<16hex>]
+#   logout  --backend=<b> [--networkid=<16hex>]
+#   status  --backend=<b> [--networkid=<16hex>]
 set -uo pipefail
 
 MEDIA_DIR="/home/fpp/media"
@@ -25,25 +29,24 @@ STATE_DIR="${MEDIA_DIR}/plugins/fpp-RemoteAccess/state"
 LOG_FILE="${MEDIA_DIR}/logs/plugin-fpp-RemoteAccess.log"
 UP_OUT="${STATE_DIR}/up.out"
 UP_PID="${STATE_DIR}/up.pid"
-KEYRING="/usr/share/keyrings/tailscale-archive-keyring.gpg"
-APT_LIST="/etc/apt/sources.list.d/tailscale.list"
 
 log() { mkdir -p "${MEDIA_DIR}/logs" 2>/dev/null || true; echo "[$(date '+%F %T')] [fpp-RemoteAccess ctl] $*" >> "$LOG_FILE" 2>/dev/null || true; }
-die() { log "ERROR: $*"; printf '{"ok":false,"message":%s}\n' "$(json_str "$*")"; exit 1; }
 json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/ /g' | awk 'BEGIN{printf"\""}{printf"%s",$0}END{printf"\""}'; }
+die() { log "ERROR: $*"; printf '{"ok":false,"message":%s}\n' "$(json_str "$*")"; exit 1; }
 
 ensure_dirs() { mkdir -p "$STATE_DIR" "${MEDIA_DIR}/logs" 2>/dev/null || true; }
 chown_fpp()   { id fpp >/dev/null 2>&1 && chown -R fpp:fpp "$STATE_DIR" 2>/dev/null || true; chown fpp:fpp "$LOG_FILE" 2>/dev/null || true; }
 
-# --- inline detection (duplicated from ts_lib.sh on purpose; see header) -----
 arch()        { dpkg --print-architecture 2>/dev/null || uname -m; }
 os_id()       { ( . /etc/os-release 2>/dev/null; printf '%s' "${ID:-}" ); }
 os_codename() { ( . /etc/os-release 2>/dev/null; printf '%s' "${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}" ); }
 repo_distro() { case "$(os_id)" in raspbian) echo raspbian;; ubuntu) echo ubuntu;; *) echo debian;; esac; }
+platform()    { local m=""; [[ -r /proc/device-tree/model ]] && m="$(tr -d '\000' < /proc/device-tree/model 2>/dev/null)"; [[ -z "$m" && -r /etc/fpp/platform ]] && m="$(cat /etc/fpp/platform 2>/dev/null)"; [[ -z "$m" ]] && m="$(uname -m 2>/dev/null)"; printf '%s' "$m"; }
+arch_supported() { case "$(arch)" in armhf|arm64|amd64|386|arm) return 0;; *) return 1;; esac; }
 
 require_root() { [[ "$(id -u)" -eq 0 ]] || die "must run as root"; }
 
-# Kill any detached `tailscale up` we previously launched (its whole group).
+# Kill any detached `... up` we previously launched (its whole process group).
 kill_up() {
     if [[ -f "$UP_PID" ]]; then
         local pid; pid="$(cat "$UP_PID" 2>/dev/null)"
@@ -54,19 +57,37 @@ kill_up() {
     fi
 }
 
+# First https(/http) URL in the detached up output (login link for interactive auth).
+scrape_url() {
+    [[ -f "$UP_OUT" ]] || { printf ''; return; }
+    grep -oE 'https?://[A-Za-z0-9./_%:?=&#~-]+' "$UP_OUT" 2>/dev/null | head -n1
+}
+
 VERB="${1:-}"; shift || true
 
 # Parse only the flags we expect; ignore anything else.
-HOSTNAME_ARG=""; AUTHKEYFILE=""; LOGINSERVER_ARG=""
+BACKEND_ARG=""; HOSTNAME_ARG=""; AUTHKEYFILE=""; LOGINSERVER_ARG=""; MGMTURL_ARG=""; NETWORKID_ARG=""
 for a in "$@"; do
     case "$a" in
-        --hostname=*)    HOSTNAME_ARG="${a#--hostname=}" ;;
-        --authkeyfile=*) AUTHKEYFILE="${a#--authkeyfile=}" ;;
-        --loginserver=*) LOGINSERVER_ARG="${a#--loginserver=}" ;;
+        --backend=*)       BACKEND_ARG="${a#--backend=}" ;;
+        --hostname=*)      HOSTNAME_ARG="${a#--hostname=}" ;;
+        --authkeyfile=*)   AUTHKEYFILE="${a#--authkeyfile=}" ;;
+        --loginserver=*)   LOGINSERVER_ARG="${a#--loginserver=}" ;;
+        --managementurl=*) MGMTURL_ARG="${a#--managementurl=}" ;;
+        --networkid=*)     NETWORKID_ARG="${a#--networkid=}" ;;
     esac
 done
 
-# Validate hostname: Tailscale label rules (letters/digits/hyphen, <=63, no edge hyphen).
+# --- validate inputs --------------------------------------------------------
+BACKEND="tailscale"
+case "$BACKEND_ARG" in
+    ""|tailscale) BACKEND="tailscale" ;;
+    headscale)    BACKEND="headscale" ;;
+    zerotier)     BACKEND="zerotier" ;;
+    netbird)      BACKEND="netbird" ;;
+    *) die "unknown backend: $BACKEND_ARG" ;;
+esac
+
 valid_host="fpp-player"
 if [[ -n "$HOSTNAME_ARG" ]]; then
     if [[ "$HOSTNAME_ARG" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]]; then
@@ -76,45 +97,57 @@ if [[ -n "$HOSTNAME_ARG" ]]; then
     fi
 fi
 
-# Validate the optional login server (Headscale / custom control server). Empty
-# means the default Tailscale coordination server. Conservative charset so it is
-# safe to embed in the single-quoted detached command below.
+# Headscale control server (https only). Empty = default Tailscale servers.
 LOGINSERVER=""
 if [[ -n "$LOGINSERVER_ARG" ]]; then
-    if [[ "$LOGINSERVER_ARG" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]; then
-        LOGINSERVER="$LOGINSERVER_ARG"
-    else
-        die "invalid login server URL (expected https://your-headscale-host)"
-    fi
+    [[ "$LOGINSERVER_ARG" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] \
+        && LOGINSERVER="$LOGINSERVER_ARG" || die "invalid login server URL (expected https://your-headscale-host)"
 fi
 
-install_repo_and_pkg() {
+# NetBird self-hosted management URL (http or https). Empty = NetBird's hosted service.
+MGMTURL=""
+if [[ -n "$MGMTURL_ARG" ]]; then
+    [[ "$MGMTURL_ARG" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] \
+        && MGMTURL="$MGMTURL_ARG" || die "invalid management URL (expected http(s)://your-netbird-host)"
+fi
+
+# ZeroTier network id = 16 hex digits.
+NETWORKID=""
+if [[ -n "$NETWORKID_ARG" ]]; then
+    [[ "$NETWORKID_ARG" =~ ^[0-9a-fA-F]{16}$ ]] && NETWORKID="$NETWORKID_ARG" || die "invalid ZeroTier Network ID (16 hex digits)"
+fi
+
+# Read + consume a staged one-time key file (Tailscale/Headscale auth key or
+# NetBird setup key). Must live in our state dir; mode-600; used once; shredded.
+read_keyfile() {
+    case "$AUTHKEYFILE" in "${STATE_DIR}/"*) : ;; *) die "auth key file must be in the plugin state directory" ;; esac
+    [[ -f "$AUTHKEYFILE" ]] || die "auth key file not found"
+    local k; k="$(cat "$AUTHKEYFILE" 2>/dev/null)"
+    shred -u "$AUTHKEYFILE" 2>/dev/null || rm -f "$AUTHKEYFILE"
+    [[ "$k" =~ ^[A-Za-z0-9._-]+$ ]] || die "that does not look like a valid key"
+    printf '%s' "$k"
+}
+
+# ============================ Tailscale / Headscale =========================
+TS_KEYRING="/usr/share/keyrings/tailscale-archive-keyring.gpg"
+TS_APT_LIST="/etc/apt/sources.list.d/tailscale.list"
+
+ts_install() {
     require_root
-    local distro codename a
-    distro="$(repo_distro)"; codename="$(os_codename)"; a="$(arch)"
+    local distro codename a; distro="$(repo_distro)"; codename="$(os_codename)"; a="$(arch)"
     [[ -n "$codename" ]] || die "could not detect OS codename (unsupported image?)"
-    case "$a" in armhf|arm64|amd64|386|arm) : ;; *) die "unsupported architecture: $a" ;; esac
-    log "install: arch=$a distro=$distro codename=$codename"
-
-    # Helper tools used by the UI (QR code) and scripts. Best-effort.
+    arch_supported || die "unsupported architecture: $a"
+    log "install[tailscale]: arch=$a distro=$distro codename=$codename"
     apt-get install -y qrencode jq curl >/dev/null 2>&1 || true
-
     install -d -m 0755 /usr/share/keyrings
-    if ! curl -fsSL "https://pkgs.tailscale.com/stable/${distro}/${codename}.noarmor.gpg" -o "$KEYRING"; then
-        die "could not fetch Tailscale signing key for ${distro}/${codename} (check internet / unsupported release)"
-    fi
-    if ! curl -fsSL "https://pkgs.tailscale.com/stable/${distro}/${codename}.tailscale-keyring.list" -o "$APT_LIST"; then
-        die "could not fetch Tailscale apt list for ${distro}/${codename}"
-    fi
-    chmod 0644 "$KEYRING" "$APT_LIST" 2>/dev/null || true
+    curl -fsSL "https://pkgs.tailscale.com/stable/${distro}/${codename}.noarmor.gpg" -o "$TS_KEYRING" \
+        || die "could not fetch Tailscale signing key for ${distro}/${codename} (check internet / unsupported release)"
+    curl -fsSL "https://pkgs.tailscale.com/stable/${distro}/${codename}.tailscale-keyring.list" -o "$TS_APT_LIST" \
+        || die "could not fetch Tailscale apt list for ${distro}/${codename}"
+    chmod 0644 "$TS_KEYRING" "$TS_APT_LIST" 2>/dev/null || true
     apt-get update >/dev/null 2>&1 || true
-    if ! apt-get install -y tailscale >/dev/null 2>&1; then
-        die "apt could not install the tailscale package"
-    fi
-
+    apt-get install -y tailscale >/dev/null 2>&1 || die "apt could not install the tailscale package"
     # Privacy: disable the Tailscale client's log upload to log.tailscale.io.
-    # tailscaled reads these flags from /etc/default/tailscaled at startup.
-    # Idempotent: only add the flag once, and preserve any flags already set.
     local tsd="/etc/default/tailscaled"
     if [[ -f "$tsd" ]] && ! grep -q 'no-logs-no-support' "$tsd"; then
         if grep -q '^FLAGS="' "$tsd"; then
@@ -122,114 +155,251 @@ install_repo_and_pkg() {
         else
             printf 'FLAGS="--no-logs-no-support"\n' >> "$tsd"
         fi
-        log "install: disabled Tailscale client log upload (--no-logs-no-support)"
+        log "install[tailscale]: disabled client log upload (--no-logs-no-support)"
     fi
-
     systemctl enable --now tailscaled >/dev/null 2>&1 || true
-    # Verify the daemon actually came up (his most-fixed failure mode); retry once.
-    if ! systemctl is-active --quiet tailscaled 2>/dev/null; then
-        systemctl restart tailscaled >/dev/null 2>&1 || true
-    fi
-    if systemctl is-active --quiet tailscaled 2>/dev/null; then
-        log "install: tailscaled active ($(tailscale version 2>/dev/null | head -n1))"
+    systemctl is-active --quiet tailscaled 2>/dev/null || { systemctl restart tailscaled >/dev/null 2>&1 || true; }
+    systemctl is-active --quiet tailscaled 2>/dev/null \
+        && log "install[tailscale]: tailscaled active ($(tailscale version 2>/dev/null | head -n1))" \
+        || log "install[tailscale]: WARNING tailscaled did not become active; reboot or Repair may help"
+}
+
+ts_up() {
+    require_root; ensure_dirs
+    command -v tailscale >/dev/null 2>&1 || die "Tailscale is not installed yet"
+    kill_up
+    if [[ -n "$AUTHKEYFILE" ]]; then
+        local key; key="$(read_keyfile)"
+        local ls_flag=(); [[ -n "$LOGINSERVER" ]] && ls_flag=(--login-server="$LOGINSERVER")
+        log "up[${BACKEND}]: pre-auth key, hostname=$valid_host${LOGINSERVER:+, login-server=$LOGINSERVER}"
+        if tailscale up --authkey="$key" "${ls_flag[@]}" --operator=fpp --hostname="$valid_host" --timeout=45s >>"$LOG_FILE" 2>&1; then
+            chown_fpp; printf '{"ok":true,"authMethod":"authkey","message":"Connected."}\n'
+        else
+            chown_fpp; die "the auth key was rejected or timed out"
+        fi
     else
-        log "install: WARNING tailscaled did not become active; a reboot or Repair may help"
+        : > "$UP_OUT"
+        local ls_arg=""; [[ -n "$LOGINSERVER" ]] && ls_arg="--login-server='$LOGINSERVER'"
+        setsid bash -c "tailscale up --operator=fpp --hostname='$valid_host' $ls_arg >>'$UP_OUT' 2>&1" </dev/null >/dev/null 2>&1 &
+        echo $! > "$UP_PID"; chown_fpp
+        log "up[${BACKEND}]: interactive login started, hostname=$valid_host${LOGINSERVER:+, login-server=$LOGINSERVER}"
+        printf '{"ok":true,"authMethod":"login","message":"Authorization started; waiting for the login link."}\n'
     fi
 }
 
+ts_down()   { require_root; kill_up; tailscale down   >>"$LOG_FILE" 2>&1 || true; printf '{"ok":true,"message":"Disconnected (node identity kept)."}\n'; }
+ts_logout() { require_root; kill_up; tailscale logout >>"$LOG_FILE" 2>&1 || true; printf '{"ok":true,"message":"Logged out; this player was removed from your network."}\n'; }
+
+ts_status() {
+    local inst=false run=false
+    command -v tailscale >/dev/null 2>&1 && inst=true
+    systemctl is-active --quiet tailscaled 2>/dev/null && run=true
+    local raw='{}'; $inst && raw="$(tailscale status --json 2>/dev/null || echo '{}')"
+    local scraped; scraped="$(scrape_url)"
+    printf '%s' "$raw" | jq -c --arg backend "$BACKEND" --argjson installed "$inst" --argjson running "$run" --arg scraped "$scraped" '
+      {
+        ok:true, backend:$backend, installed:$installed, running:$running,
+        state: (if ((.Self.TailscaleIPs // []) | length) > 0 and (.BackendState=="Running") then "connected"
+                elif (.BackendState=="NeedsLogin") then "needs-auth"
+                elif (.BackendState=="Starting") then "joining"
+                else "disconnected" end),
+        ip: ((.Self.TailscaleIPs // []) | map(select(test(":")|not)) | (.[0] // "")),
+        name: ((.Self.DNSName // "") | rtrimstr(".")),
+        nodeId: (.Self.ID // ""),
+        authUrl: (if ((.AuthURL // "")|length)>0 then .AuthURL else $scraped end),
+        joinHint: "",
+        peers: ((.Peer // {}) | to_entries | map(.value) | map({
+                  name: ((.HostName // "") | if .=="" then "" else . end),
+                  dnsName: ((.DNSName // "") | rtrimstr(".")),
+                  ip: ((.TailscaleIPs // []) | map(select(test(":")|not)) | (.[0] // "")),
+                  os: (.OS // ""), online: (.Online // false)
+                }) | map(.name = (if .name=="" then .dnsName else .name end)))
+      }' 2>/dev/null || printf '{"ok":true,"backend":%s,"installed":%s,"running":%s,"state":"unknown","ip":"","name":"","nodeId":"","authUrl":"","joinHint":"","peers":[]}\n' "$(json_str "$BACKEND")" "$inst" "$run"
+}
+
+# ================================ ZeroTier ==================================
+zt_install() {
+    require_root
+    local a codename key ztcode; a="$(arch)"; codename="$(os_codename)"
+    arch_supported || die "unsupported architecture: $a"
+    apt-get install -y curl gnupg jq qrencode ca-certificates >/dev/null 2>&1 || true
+    install -d -m 0755 /usr/share/keyrings
+    key="/usr/share/keyrings/zerotier.gpg"
+    curl -fsSL "https://raw.githubusercontent.com/zerotier/ZeroTierOne/master/doc/contact%40zerotier.com.gpg" 2>/dev/null | gpg --dearmor -o "$key" 2>/dev/null \
+        || die "could not fetch the ZeroTier signing key"
+    chmod 0644 "$key" 2>/dev/null || true
+    # ZeroTier does not package every Debian codename (e.g. trixie); fall back to
+    # bookworm, whose package runs fine on newer releases.
+    ztcode="${codename:-bookworm}"
+    if ! curl -fsSL "https://download.zerotier.com/debian/${ztcode}/dists/${ztcode}/Release" >/dev/null 2>&1; then
+        log "install[zerotier]: no repo for '${ztcode}', falling back to bookworm"
+        ztcode="bookworm"
+    fi
+    echo "deb [signed-by=${key}] https://download.zerotier.com/debian/${ztcode} ${ztcode} main" > /etc/apt/sources.list.d/zerotier.list
+    apt-get update >/dev/null 2>&1 || true
+    apt-get install -y zerotier-one >/dev/null 2>&1 || die "apt could not install zerotier-one (ZeroTier may not package your OS release)"
+    systemctl enable --now zerotier-one >/dev/null 2>&1 || true
+    systemctl is-active --quiet zerotier-one 2>/dev/null || { systemctl restart zerotier-one >/dev/null 2>&1 || true; }
+    systemctl is-active --quiet zerotier-one 2>/dev/null \
+        && log "install[zerotier]: zerotier-one active ($(zerotier-cli -v 2>/dev/null))" \
+        || log "install[zerotier]: WARNING zerotier-one did not become active; reboot or Repair may help"
+}
+
+zt_up() {
+    require_root
+    command -v zerotier-cli >/dev/null 2>&1 || die "ZeroTier is not installed yet"
+    [[ -n "$NETWORKID" ]] || die "enter your ZeroTier Network ID (16 hex digits)"
+    if zerotier-cli join "$NETWORKID" >>"$LOG_FILE" 2>&1; then
+        printf '{"ok":true,"authMethod":"join","message":"Joined network %s. If the node shows \\"not authorized\\", approve it in your ZeroTier controller."}\n' "$NETWORKID"
+    else
+        die "could not join the ZeroTier network"
+    fi
+}
+
+zt_leave() { require_root; [[ -n "$NETWORKID" ]] && zerotier-cli leave "$NETWORKID" >>"$LOG_FILE" 2>&1 || true; printf '{"ok":true,"message":"Left the ZeroTier network."}\n'; }
+
+zt_status() {
+    local inst=false run=false
+    command -v zerotier-cli >/dev/null 2>&1 && inst=true
+    systemctl is-active --quiet zerotier-one 2>/dev/null && run=true
+    local info='{}' nets='[]'
+    if $run; then
+        info="$(zerotier-cli -j info 2>/dev/null || echo '{}')"
+        nets="$(zerotier-cli -j listnetworks 2>/dev/null || echo '[]')"
+    fi
+    jq -cn --argjson info "$info" --argjson nets "$nets" --arg backend "$BACKEND" \
+           --arg nid "$NETWORKID" --argjson installed "$inst" --argjson running "$run" '
+      (($nets | if ($nid|length)>0 then map(select(.id==$nid)) else . end)[0] // {}) as $n
+      | ($n.status // "") as $zs
+      | {
+          ok:true, backend:$backend, installed:$installed, running:$running,
+          state: (if $zs=="OK" then "connected"
+                  elif $zs=="ACCESS_DENIED" then "needs-auth"
+                  elif ($zs=="REQUESTING_CONFIGURATION" or $zs=="NOT_FOUND" or $zs=="PORT_ERROR") then "joining"
+                  elif ($n|length)==0 then "disconnected"
+                  else "joining" end),
+          ip: (($n.assignedAddresses // []) | (.[0] // "") | split("/") | (.[0] // "")),
+          name: ($n.name // ""),
+          nodeId: ($info.address // ""),
+          authUrl: "",
+          joinHint: (if $zs=="ACCESS_DENIED"
+                     then ("Authorize node " + ($info.address // "") + " on network " + ($n.id // "") + " in your ZeroTier controller.")
+                     else "" end),
+          peers: []
+        }' 2>/dev/null || printf '{"ok":true,"backend":%s,"installed":%s,"running":%s,"state":"unknown","ip":"","name":"","nodeId":"","authUrl":"","joinHint":"","peers":[]}\n' "$(json_str "$BACKEND")" "$inst" "$run"
+}
+
+# ================================= NetBird ==================================
+nb_install() {
+    require_root
+    local a key; a="$(arch)"
+    arch_supported || die "unsupported architecture: $a"
+    apt-get install -y curl gnupg jq qrencode ca-certificates >/dev/null 2>&1 || true
+    install -d -m 0755 /usr/share/keyrings
+    key="/usr/share/keyrings/netbird.gpg"
+    curl -fsSL "https://pkgs.netbird.io/debian/public.key" 2>/dev/null | gpg --dearmor -o "$key" 2>/dev/null \
+        || die "could not fetch the NetBird signing key"
+    chmod 0644 "$key" 2>/dev/null || true
+    echo "deb [signed-by=${key}] https://pkgs.netbird.io/debian stable main" > /etc/apt/sources.list.d/netbird.list
+    apt-get update >/dev/null 2>&1 || true
+    apt-get install -y netbird >/dev/null 2>&1 || die "apt could not install netbird"
+    netbird service install >/dev/null 2>&1 || true
+    netbird service start >/dev/null 2>&1 || true
+    systemctl enable --now netbird >/dev/null 2>&1 || true
+    systemctl is-active --quiet netbird 2>/dev/null \
+        && log "install[netbird]: netbird active ($(netbird version 2>/dev/null))" \
+        || log "install[netbird]: WARNING netbird service did not become active; reboot or Repair may help"
+}
+
+nb_up() {
+    require_root; ensure_dirs
+    command -v netbird >/dev/null 2>&1 || die "NetBird is not installed yet"
+    kill_up
+    if [[ -n "$AUTHKEYFILE" ]]; then
+        local key; key="$(read_keyfile)"
+        local m_flag=(); [[ -n "$MGMTURL" ]] && m_flag=(--management-url "$MGMTURL")
+        log "up[netbird]: setup key${MGMTURL:+, management-url=$MGMTURL}"
+        if netbird up --setup-key "$key" "${m_flag[@]}" >>"$LOG_FILE" 2>&1; then
+            chown_fpp; printf '{"ok":true,"authMethod":"authkey","message":"Connected."}\n'
+        else
+            chown_fpp; die "the setup key was rejected or timed out"
+        fi
+    else
+        : > "$UP_OUT"
+        local m_arg=""; [[ -n "$MGMTURL" ]] && m_arg="--management-url '$MGMTURL'"
+        setsid bash -c "netbird up $m_arg >>'$UP_OUT' 2>&1" </dev/null >/dev/null 2>&1 &
+        echo $! > "$UP_PID"; chown_fpp
+        log "up[netbird]: interactive login started${MGMTURL:+, management-url=$MGMTURL}"
+        printf '{"ok":true,"authMethod":"login","message":"Authorization started; waiting for the login link."}\n'
+    fi
+}
+
+nb_down()   { require_root; kill_up; netbird down >>"$LOG_FILE" 2>&1 || true; printf '{"ok":true,"message":"Disconnected from NetBird."}\n'; }
+
+nb_status() {
+    local inst=false run=false
+    command -v netbird >/dev/null 2>&1 && inst=true
+    systemctl is-active --quiet netbird 2>/dev/null && run=true
+    local raw='{}'; $run && raw="$(netbird status --json 2>/dev/null || echo '{}')"
+    local scraped; scraped="$(scrape_url)"
+    printf '%s' "$raw" | jq -c --arg backend "$BACKEND" --argjson installed "$inst" --argjson running "$run" --arg scraped "$scraped" '
+      . as $r | ($r.localPeerState // {}) as $lp
+      | (($r.status // $r.managementState // "") | tostring) as $st
+      | {
+          ok:true, backend:$backend, installed:$installed, running:$running,
+          state: (if (($lp.IP // "")|length)>0 then "connected"
+                  elif ($st|test("NeedsLogin|needs login|login";"i")) then "needs-auth"
+                  else "disconnected" end),
+          ip: (($lp.IP // "") | split("/") | (.[0] // "")),
+          name: ($lp.fqdn // ""),
+          nodeId: ($lp.pubKey // ""),
+          authUrl: (if (($lp.IP // "")|length)>0 then "" else $scraped end),
+          joinHint: "",
+          peers: ((($r.peers // []) | if type=="object" then (.details // []) else . end) | map({
+                    name: (.fqdn // ""),
+                    ip: (.netbirdIp // ""),
+                    os: (.os // ""),
+                    online: (((.connectionStatus // .status // "")|tostring) | test("Connected";"i"))
+                  }))
+        }' 2>/dev/null || printf '{"ok":true,"backend":%s,"installed":%s,"running":%s,"state":"unknown","ip":"","name":"","nodeId":"","authUrl":"","joinHint":"","peers":[]}\n' "$(json_str "$BACKEND")" "$inst" "$run"
+}
+
+# ================================ dispatch ==================================
+do_install() { case "$BACKEND" in tailscale|headscale) ts_install;; zerotier) zt_install;; netbird) nb_install;; esac; }
+
 case "$VERB" in
     detect)
-        # Read-only; mirrors ts_lib.sh ts_detect_json for the sudo path.
-        inst=false; run=false
-        command -v tailscale >/dev/null 2>&1 && inst=true
-        systemctl is-active --quiet tailscaled 2>/dev/null && run=true
-        ver=""; $inst && ver="$(tailscale version 2>/dev/null | head -n1)"
-        printf '{"ok":true,"arch":%s,"osId":%s,"codename":%s,"repoDistro":%s,"tailscaleInstalled":%s,"tailscaledRunning":%s,"version":%s}\n' \
-            "$(json_str "$(arch)")" "$(json_str "$(os_id)")" "$(json_str "$(os_codename)")" \
-            "$(json_str "$(repo_distro)")" "$inst" "$run" "$(json_str "$ver")"
+        inst=false; run=false; ver=""
+        case "$BACKEND" in
+            tailscale|headscale) command -v tailscale  >/dev/null 2>&1 && inst=true; systemctl is-active --quiet tailscaled   2>/dev/null && run=true; $inst && ver="$(tailscale version 2>/dev/null | head -n1)" ;;
+            zerotier)            command -v zerotier-cli>/dev/null 2>&1 && inst=true; systemctl is-active --quiet zerotier-one 2>/dev/null && run=true; $inst && ver="$(zerotier-cli -v 2>/dev/null | head -n1)" ;;
+            netbird)             command -v netbird     >/dev/null 2>&1 && inst=true; systemctl is-active --quiet netbird      2>/dev/null && run=true; $inst && ver="$(netbird version 2>/dev/null | head -n1)" ;;
+        esac
+        sup=false; arch_supported && sup=true
+        printf '{"ok":true,"backend":%s,"arch":%s,"osId":%s,"codename":%s,"platform":%s,"supported":%s,"installed":%s,"running":%s,"version":%s}\n' \
+            "$(json_str "$BACKEND")" "$(json_str "$(arch)")" "$(json_str "$(os_id)")" "$(json_str "$(os_codename)")" \
+            "$(json_str "$(platform)")" "$sup" "$inst" "$run" "$(json_str "$ver")"
         ;;
-
     install)
-        ensure_dirs
-        install_repo_and_pkg
-        chown_fpp
-        printf '{"ok":true,"message":"Tailscale installed.","version":%s}\n' "$(json_str "$(tailscale version 2>/dev/null | head -n1)")"
+        ensure_dirs; do_install; chown_fpp
+        printf '{"ok":true,"message":"Client installed.","backend":%s}\n' "$(json_str "$BACKEND")"
         ;;
-
     repair)
-        ensure_dirs
-        # Idempotent: re-add repo + reinstall package + re-enable service. Node
-        # identity in /var/lib/tailscale is left untouched; caller tells the user
-        # to Reconnect if a major OS upgrade wiped it.
-        install_repo_and_pkg
-        chown_fpp
+        ensure_dirs; do_install; chown_fpp
         printf '{"ok":true,"message":"Repair complete. If the player is not connected, click Connect to re-authorize."}\n'
         ;;
-
     up)
-        require_root; ensure_dirs
-        command -v tailscale >/dev/null 2>&1 || die "Tailscale is not installed yet"
-        kill_up
-        if [[ -n "$AUTHKEYFILE" ]]; then
-            # Pre-auth key path (advanced). The key file must live in our own
-            # state dir, is mode-600, is used ONCE and shredded immediately.
-            case "$AUTHKEYFILE" in
-                "${STATE_DIR}/"*) : ;;
-                *) die "auth key file must be in the plugin state directory" ;;
-            esac
-            [[ -f "$AUTHKEYFILE" ]] || die "auth key file not found"
-            key="$(cat "$AUTHKEYFILE" 2>/dev/null)"
-            shred -u "$AUTHKEYFILE" 2>/dev/null || rm -f "$AUTHKEYFILE"
-            # Tailscale keys look like tskey-...; Headscale keys are freer-form.
-            # Require a safe charset only (no shell metacharacters).
-            [[ "$key" =~ ^[A-Za-z0-9._-]+$ ]] || die "that does not look like a valid auth key"
-            ls_flag=(); [[ -n "$LOGINSERVER" ]] && ls_flag=(--login-server="$LOGINSERVER")
-            log "up: authenticating with pre-auth key, hostname=$valid_host${LOGINSERVER:+, login-server=$LOGINSERVER}"
-            if tailscale up --authkey="$key" "${ls_flag[@]}" --operator=fpp --hostname="$valid_host" --timeout=45s >>"$LOG_FILE" 2>&1; then
-                chown_fpp
-                printf '{"ok":true,"authMethod":"authkey","message":"Connected."}\n'
-            else
-                chown_fpp
-                die "the auth key was rejected or timed out"
-            fi
-        else
-            # Interactive login-URL path (primary). Launch `tailscale up` detached
-            # so the web request returns immediately; it prints a login URL to
-            # up.out and blocks until the operator authorizes the node. --operator
-            # grants the fpp user control afterward, so status/down run without sudo.
-            : > "$UP_OUT"
-            ls_arg=""; [[ -n "$LOGINSERVER" ]] && ls_arg="--login-server='$LOGINSERVER'"
-            setsid bash -c "tailscale up --operator=fpp --hostname='$valid_host' $ls_arg >>'$UP_OUT' 2>&1" </dev/null >/dev/null 2>&1 &
-            echo $! > "$UP_PID"
-            chown_fpp
-            log "up: interactive login started (pid=$(cat "$UP_PID" 2>/dev/null)), hostname=$valid_host${LOGINSERVER:+, login-server=$LOGINSERVER}"
-            printf '{"ok":true,"authMethod":"login","message":"Authorization started; waiting for the login link."}\n'
-        fi
+        case "$BACKEND" in tailscale|headscale) ts_up;; zerotier) zt_up;; netbird) nb_up;; esac
         ;;
-
     down)
-        require_root
-        kill_up
-        tailscale down >>"$LOG_FILE" 2>&1 || true
-        printf '{"ok":true,"message":"Disconnected from the tailnet (node identity kept)."}\n'
+        case "$BACKEND" in tailscale|headscale) ts_down;; zerotier) zt_leave;; netbird) nb_down;; esac
         ;;
-
     logout)
-        require_root
-        kill_up
-        tailscale logout >>"$LOG_FILE" 2>&1 || true
-        printf '{"ok":true,"message":"Logged out. This player has been removed from the tailnet."}\n'
+        case "$BACKEND" in tailscale|headscale) ts_logout;; zerotier) zt_leave;; netbird) nb_down;; esac
         ;;
-
     status)
-        # Raw Tailscale status JSON (root is always permitted to read it).
-        if command -v tailscale >/dev/null 2>&1; then
-            tailscale status --json 2>/dev/null || echo '{}'
-        else
-            echo '{}'
-        fi
+        case "$BACKEND" in tailscale|headscale) ts_status;; zerotier) zt_status;; netbird) nb_status;; esac
         ;;
-
     *)
         die "unknown verb: ${VERB:-<none>}"
         ;;

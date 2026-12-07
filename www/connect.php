@@ -1,22 +1,24 @@
 <?php
-// Connect this player to the tailnet. Two paths:
-//   - interactive (default): starts `tailscale up`; the page then polls status
-//     for the login URL / QR and waits for authorization.
-//   - pre-auth key (advanced): authenticates non-interactively. The key is
-//     written to a mode-600 file in the plugin state dir, used ONCE by the root
-//     control script, and shredded immediately - never persisted in config.
-// POST-only.
+// Connect this player, for whichever backend is selected. POST-only.
+//   tailscale : tailscale up (+ optional pre-auth key)
+//   headscale : tailscale up --login-server=<url> (+ optional pre-auth key)
+//   zerotier  : zerotier-cli join <networkId> (then authorize in the controller)
+//   netbird   : netbird up (+ optional --management-url, optional setup key)
+// Secrets (auth/setup keys) are written to a mode-600 file in the plugin state
+// dir, used ONCE by the root control script, and shredded - never kept in config.
 require __DIR__ . '/_lib.php';
 ts_require_post();
 
+$cfg      = ts_read_cfg();
+$backend  = ts_valid_backend($_POST['backend'] ?? ($cfg['backend'] ?? 'tailscale'));
+
 $hostname    = trim((string)($_POST['hostname'] ?? ''));
-$authkey     = trim((string)($_POST['authkey'] ?? ''));
-$backend     = trim((string)($_POST['backend'] ?? ''));
-$loginServer = trim((string)($_POST['loginServer'] ?? ''));
+$authkey     = trim((string)($_POST['authkey'] ?? ''));          // tskey / netbird setup key
+$loginServer = trim((string)($_POST['loginServer'] ?? ''));      // headscale
+$mgmtUrl     = trim((string)($_POST['managementUrl'] ?? ''));    // netbird self-hosted
+$networkId   = trim((string)($_POST['networkId'] ?? ''));        // zerotier
 
-$cfg = ts_read_cfg();
-
-// Validate / default the hostname (Tailscale label rules).
+// Hostname (Tailscale label rules) - used by tailscale/headscale.
 if ($hostname !== '') {
     if (!preg_match('/^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/', $hostname)) {
         ts_send_json(['ok' => false, 'message' => 'Invalid node name. Use letters, digits and hyphens (up to 63 characters).']);
@@ -25,41 +27,62 @@ if ($hostname !== '') {
     $hostname = $cfg['hostname'] ?? 'fpp-player';
 }
 
-// Backend: tailscale (hosted) or headscale (self-hosted, needs a login server).
-if ($backend === '') $backend = $cfg['backend'] ?? 'tailscale';
-if ($backend !== 'tailscale' && $backend !== 'headscale') $backend = 'tailscale';
+$args = ['up', '--backend=' . $backend];
+$stageKey = '';   // if set, written to a one-time keyfile below
 
-if ($backend === 'headscale') {
-    if ($loginServer === '') $loginServer = $cfg['loginServer'] ?? '';
-    if (!preg_match('#^https://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~/\-]*)?$#', $loginServer)) {
-        ts_send_json(['ok' => false, 'message' => 'Enter your Headscale server URL, e.g. https://headscale.example.com']);
+if ($backend === 'tailscale' || $backend === 'headscale') {
+    $args[] = '--hostname=' . $hostname;
+    if ($backend === 'headscale') {
+        if ($loginServer === '') $loginServer = $cfg['loginServer'] ?? '';
+        if (!preg_match('#^https://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~/\-]*)?$#', $loginServer)) {
+            ts_send_json(['ok' => false, 'message' => 'Enter your Headscale server URL, e.g. https://headscale.example.com']);
+        }
+        $args[] = '--loginserver=' . $loginServer;
+    } else {
+        $loginServer = '';
     }
-} else {
-    $loginServer = '';
+    if ($authkey !== '') {
+        $ok = ($backend === 'headscale')
+            ? preg_match('/^[A-Za-z0-9._-]{6,}$/', $authkey)
+            : preg_match('/^tskey-[A-Za-z0-9._-]+$/', $authkey);
+        if (!$ok) ts_send_json(['ok' => false, 'message' => 'That does not look like a valid pre-auth key.']);
+        $stageKey = $authkey;
+    }
+} elseif ($backend === 'zerotier') {
+    if ($networkId === '') $networkId = $cfg['networkId'] ?? '';
+    if (!preg_match('/^[0-9a-fA-F]{16}$/', $networkId)) {
+        ts_send_json(['ok' => false, 'message' => 'Enter your 16-character ZeroTier Network ID.']);
+    }
+    $args[] = '--networkid=' . $networkId;
+} elseif ($backend === 'netbird') {
+    if ($mgmtUrl === '') $mgmtUrl = $cfg['managementUrl'] ?? '';
+    if ($mgmtUrl !== '' && !preg_match('#^https?://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~/\-]*)?$#', $mgmtUrl)) {
+        ts_send_json(['ok' => false, 'message' => 'Management URL must look like https://netbird.example.com (or http://host:port).']);
+    }
+    if ($mgmtUrl !== '') $args[] = '--managementurl=' . $mgmtUrl;
+    if ($authkey !== '') {
+        if (!preg_match('/^[A-Za-z0-9._-]{6,}$/', $authkey)) {
+            ts_send_json(['ok' => false, 'message' => 'That does not look like a valid setup key.']);
+        }
+        $stageKey = $authkey;
+    }
 }
 
-// Persist the chosen backend/server/hostname (none of these are secrets).
-$cfg['backend']     = $backend;
-$cfg['loginServer'] = $loginServer;
-$cfg['hostname']    = $hostname;
+// Persist the non-secret choices.
+$cfg['backend']       = $backend;
+$cfg['hostname']      = $hostname;
+$cfg['loginServer']   = $loginServer;
+$cfg['managementUrl'] = $mgmtUrl;
+$cfg['networkId']     = $networkId;
 ts_write_cfg($cfg);
 
-$args = ['up', '--hostname=' . $hostname];
-if ($loginServer !== '') $args[] = '--loginserver=' . $loginServer;
-
-if ($authkey !== '') {
-    // Tailscale keys start with tskey-; Headscale keys are freer-form.
-    $keyOk = ($backend === 'headscale')
-        ? (bool)preg_match('/^[A-Za-z0-9._-]{6,}$/', $authkey)
-        : (bool)preg_match('/^tskey-[A-Za-z0-9._-]+$/', $authkey);
-    if (!$keyOk) {
-        ts_send_json(['ok' => false, 'message' => 'That does not look like a valid pre-auth key.']);
-    }
+// Stage a one-time key file if we have a secret to pass (tailscale/headscale/netbird).
+if ($stageKey !== '') {
     $dir = ts_state();
     @mkdir($dir, 0700, true);
     $keyfile = $dir . '/authkey.' . bin2hex(random_bytes(6));
-    if (@file_put_contents($keyfile, $authkey) === false) {
-        ts_send_json(['ok' => false, 'message' => 'Could not stage the auth key on the player.']);
+    if (@file_put_contents($keyfile, $stageKey) === false) {
+        ts_send_json(['ok' => false, 'message' => 'Could not stage the key on the player.']);
     }
     @chmod($keyfile, 0600);
     $args[] = '--authkeyfile=' . $keyfile;

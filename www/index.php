@@ -87,7 +87,21 @@ if (is_file($root . '/VERSION')) {
     </div>
     <button class="btn btn-outline-secondary btn-sm" onclick="tsWizOpen(0)" style="flex:0 0 auto">&#9873; Setup guide</button>
   </div>
-  <div class="ts-sub">Reach this player from anywhere over your own private mesh network &mdash; no port forwarding, no static IP. Works with <strong>Tailscale</strong> (hosted) or <strong>Headscale</strong> (self-hosted). Authorize it once; it stays reachable at a stable address from your signed-in devices.</div>
+  <div class="ts-sub">Reach this player from anywhere over your own private mesh network &mdash; no port forwarding, no static IP. Pick your network below, authorize the player once, and it stays reachable at a stable address from your signed-in devices.</div>
+
+  <div class="ts-card" style="margin:12px 0">
+    <div class="ts-kv">
+      <label class="ts-k" for="tsBackend">Network type</label>
+      <select id="tsBackend" class="form-control" style="max-width:340px" onchange="tsBackendChange()">
+        <option value="tailscale"<?= ($cfg['backend'] ?? 'tailscale')==='tailscale'?' selected':'' ?>>Tailscale &mdash; hosted, easiest</option>
+        <option value="headscale"<?= ($cfg['backend'] ?? '')==='headscale'?' selected':'' ?>>Headscale &mdash; self-hosted Tailscale control</option>
+        <option value="zerotier"<?= ($cfg['backend'] ?? '')==='zerotier'?' selected':'' ?>>ZeroTier</option>
+        <option value="netbird"<?= ($cfg['backend'] ?? '')==='netbird'?' selected':'' ?>>NetBird</option>
+      </select>
+      <span></span>
+    </div>
+    <div id="tsBackendHint" class="ts-note" style="margin-top:6px"></div>
+  </div>
 
   <div id="tsBody">
     <div class="ts-card"><span class="ts-spin"></span> Loading status&hellip;</div>
@@ -119,12 +133,27 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&a
 let tsDefaultHost = <?= json_encode($hostname) ?>;
 let tsBackend = <?= json_encode($cfg['backend'] ?? 'tailscale') ?>;
 let tsLoginServer = <?= json_encode($cfg['loginServer'] ?? '') ?>;
+let tsManagementUrl = <?= json_encode($cfg['managementUrl'] ?? '') ?>;
+let tsNetworkId = <?= json_encode($cfg['networkId'] ?? '') ?>;
 let tsOnboardingSeen = <?= !empty($cfg['ui']['onboardingSeen']) ? 'true' : 'false' ?>;
 let tsPolling = false, tsConnecting = false, tsLastState = '';
 let tsStatus = null;        // latest /status.php result, for the wizard's live ticks
 let tsWizStep = 0, tsWizAutoChecked = false;
 
-async function tsGet(file){ const r = await fetch(tsUrl(file), {cache:'no-store'}); return r.json(); }
+const TS_LABEL = {tailscale:'Tailscale', headscale:'Headscale', zerotier:'ZeroTier', netbird:'NetBird'};
+const TS_HINT = {
+  tailscale:'Hosted by Tailscale (free account). The simplest option &mdash; nothing to run yourself.',
+  headscale:'Uses the Tailscale client pointed at your own self-hosted Headscale control server.',
+  zerotier:'Join by Network ID, then authorize this node in your ZeroTier controller (my.zerotier.com or self-hosted).',
+  netbird:'Open-source WireGuard mesh. Sign in via your identity provider, or use a setup key; self-hosters can set a management URL.'
+};
+function tsSetHint(){ const el=document.getElementById('tsBackendHint'); if(el) el.innerHTML = TS_HINT[tsBackend] || ''; }
+
+async function tsGet(file){
+  let u = tsUrl(file);
+  if (file === 'status.php' || file === 'detect.php') u += '&backend=' + encodeURIComponent(tsBackend);
+  const r = await fetch(u, {cache:'no-store'}); return r.json();
+}
 async function tsPost(file, body){
   const r = await fetch(tsUrl(file), {method:'POST', cache:'no-store', body: body || null});
   try { return await r.json(); } catch(e){ return {ok:false, message:'unexpected response'}; }
@@ -147,91 +176,124 @@ function renderNotInstalled(d){
   const sup = d && d.supported;
   const plat = d ? (d.platform || '') : '';
   const arch = d ? (d.arch || '') : '';
+  const label = TS_LABEL[tsBackend] || 'the VPN client';
+  const clientNote = (tsBackend === 'headscale')
+    ? 'The installer adds the official Tailscale client (Headscale reuses it).'
+    : 'The installer adds the official ' + esc(label) + ' client for this system.';
   let warn = sup ? '' :
-    '<div class="ts-msg err">This device/OS (' + esc(arch) + ') may not have a Tailscale package. Install will report if it cannot proceed.</div>';
+    '<div class="ts-msg err">This device/OS (' + esc(arch) + ') may not have a ' + esc(label) + ' package. Install will report if it cannot proceed.</div>';
   return '<div class="ts-card">'
     + '<div class="ts-row" style="justify-content:space-between">'
-    +   '<strong>The VPN client is not installed on this player yet</strong>'
+    +   '<strong>' + esc(label) + ' is not installed on this player yet</strong>'
     +   '<span class="ts-pill ts-off"><span class="ts-dot"></span>not installed</span>'
     + '</div>'
     + '<div class="ts-note" style="margin:10px 0">Detected: <strong>' + esc(plat || 'this device') + '</strong>'
     +   (arch ? ' &middot; ' + esc(arch) : '') + (d && d.codename ? ' &middot; ' + esc(d.osId) + ' ' + esc(d.codename) : '')
-    +   '. The installer adds the official Tailscale apt repository for this system and installs the client.</div>'
+    +   '. ' + clientNote + '</div>'
     + warn
-    + '<button id="tsInstall" class="btn btn-primary" onclick="tsDoInstall()">Install Tailscale</button>'
+    + '<button id="tsInstall" class="btn btn-primary" onclick="tsDoInstall()">Install ' + esc(label) + '</button>'
     + '<span id="tsInstallMsg" class="ts-msg"></span>'
     + '</div>' + cardNotes();
 }
 
 function renderConnect(st){
+  const be = tsBackend;
+  const label = TS_LABEL[be] || 'your network';
   const authUrl = st.authUrl || '';
+  const joinHint = st.joinHint || '';
+
   let authBlock = '';
-  if (tsConnecting || authUrl){
-    if (authUrl){
-      authBlock = '<div class="ts-card" style="margin-top:12px"><strong>Authorize this player</strong>'
-        + '<div class="ts-note" style="margin:8px 0">Open this link on any device signed in to your Tailscale account, or scan the code with your phone:</div>'
-        + '<div class="ts-qr"><img alt="QR code" src="' + esc(tsUrl('qr.php')) + '&data=' + encodeURIComponent(authUrl) + '">'
-        + '<div><a class="btn btn-primary" href="' + esc(authUrl) + '" target="_blank" rel="noopener">Open login link</a>'
-        + '<div class="ts-mono ts-note" style="margin-top:8px">' + esc(authUrl) + '</div>'
-        + '<div class="ts-note" style="margin-top:8px"><span class="ts-spin"></span> Waiting for you to authorize&hellip; this page updates automatically.</div>'
-        + '</div></div></div>';
-    } else {
-      authBlock = '<div class="ts-card" style="margin-top:12px"><span class="ts-spin"></span> Starting authorization&hellip; the login link will appear here.</div>';
-    }
+  if (authUrl){
+    authBlock = '<div class="ts-card" style="margin-top:12px"><strong>Authorize this player</strong>'
+      + '<div class="ts-note" style="margin:8px 0">Open this link on any device signed in to your ' + esc(label) + ' account, or scan the code with your phone:</div>'
+      + '<div class="ts-qr"><img alt="QR code" src="' + esc(tsUrl('qr.php')) + '&data=' + encodeURIComponent(authUrl) + '">'
+      + '<div><a class="btn btn-primary" href="' + esc(authUrl) + '" target="_blank" rel="noopener">Open login link</a>'
+      + '<div class="ts-mono ts-note" style="margin-top:8px">' + esc(authUrl) + '</div>'
+      + '<div class="ts-note" style="margin-top:8px"><span class="ts-spin"></span> Waiting for you to authorize&hellip; this page updates automatically.</div>'
+      + '</div></div></div>';
+  } else if (joinHint){
+    authBlock = '<div class="ts-card" style="margin-top:12px"><strong>One more step</strong>'
+      + '<div class="ts-note" style="margin:8px 0">' + esc(joinHint) + '</div>'
+      + '<div class="ts-note"><span class="ts-spin"></span> Waiting for authorization&hellip; this page updates automatically.</div></div>';
+  } else if (tsConnecting){
+    authBlock = '<div class="ts-card" style="margin-top:12px"><span class="ts-spin"></span> Starting&hellip;</div>';
   }
+
+  let fields = '';
+  if (be === 'tailscale' || be === 'headscale'){
+    if (be === 'headscale'){
+      fields += '<div class="ts-kv" style="margin-top:12px">'
+        + '<label class="ts-k" for="tsLogin">Headscale server</label>'
+        + '<input id="tsLogin" class="form-control" style="max-width:360px" placeholder="https://headscale.example.com" value="' + esc(tsLoginServer) + '" spellcheck="false" autocapitalize="off">'
+        + '<span></span></div>';
+    }
+    fields += '<div class="ts-kv"' + (be==='headscale'?'':' style="margin-top:12px"') + '>'
+      + '<label class="ts-k" for="tsHost">Node name</label>'
+      + '<input id="tsHost" class="form-control" style="max-width:280px" value="' + esc(tsDefaultHost) + '" spellcheck="false">'
+      + '<span></span></div>'
+      + '<div class="ts-note" style="margin:2px 0 12px">How the player appears in your device list.</div>';
+  } else if (be === 'zerotier'){
+    fields += '<div class="ts-kv" style="margin-top:12px">'
+      + '<label class="ts-k" for="tsNet">Network ID</label>'
+      + '<input id="tsNet" class="form-control" style="max-width:320px" placeholder="16-hex, e.g. 8056c2e21c000001" value="' + esc(tsNetworkId) + '" spellcheck="false" autocapitalize="off" maxlength="16">'
+      + '<span></span></div>'
+      + '<div class="ts-note" style="margin:2px 0 12px">Your ZeroTier network’s 16-character ID. After joining, authorize this node in your ZeroTier controller.</div>';
+  } else if (be === 'netbird'){
+    fields += '<div class="ts-kv" style="margin-top:12px">'
+      + '<label class="ts-k" for="tsMgmt">Management URL</label>'
+      + '<input id="tsMgmt" class="form-control" style="max-width:360px" placeholder="(optional) https://netbird.example.com" value="' + esc(tsManagementUrl) + '" spellcheck="false" autocapitalize="off">'
+      + '<span></span></div>'
+      + '<div class="ts-note" style="margin:2px 0 12px">Leave blank for NetBird’s hosted service; set it only if you self-host NetBird.</div>';
+  }
+
+  let adv = '';
+  if (be !== 'zerotier'){
+    const keyLabel = (be === 'netbird') ? 'setup key' : 'pre-auth key';
+    adv = '<details class="ts-adv" style="margin-top:14px"><summary>Advanced: use a ' + keyLabel + ' instead</summary>'
+      + '<div class="ts-note" style="margin:8px 0">Paste a ' + keyLabel + ' from your ' + esc(label) + ' console to enroll without the login link. The key is used once and never stored on the player.</div>'
+      + '<input id="tsKey" class="form-control" style="max-width:420px" placeholder="' + (be==='netbird'?'setup key':'tskey-auth-...') + '" spellcheck="false" autocomplete="off"></details>';
+  }
+
+  const connectLabel = (be === 'zerotier') ? 'Join network' : 'Connect';
+
   return '<div class="ts-card">'
     + '<div class="ts-row" style="justify-content:space-between">'
-    +   '<strong>Connect this player to your tailnet</strong>'
+    +   '<strong>Connect this player via ' + esc(label) + '</strong>'
     +   '<span class="ts-pill ts-off"><span class="ts-dot"></span>not connected</span>'
     + '</div>'
-    + '<div class="ts-kv" style="margin-top:12px">'
-    +   '<label class="ts-k" for="tsBackend">Network</label>'
-    +   '<select id="tsBackend" class="form-control" style="max-width:280px" onchange="tsBackendChange()">'
-    +     '<option value="tailscale"' + (tsBackend!=='headscale'?' selected':'') + '>Tailscale (hosted)</option>'
-    +     '<option value="headscale"' + (tsBackend==='headscale'?' selected':'') + '>Headscale (self-hosted)</option>'
-    +   '</select><span></span>'
-    + '</div>'
-    + '<div id="tsLsRow" class="ts-kv" style="' + (tsBackend==='headscale'?'':'display:none') + '">'
-    +   '<label class="ts-k" for="tsLogin">Headscale server</label>'
-    +   '<input id="tsLogin" class="form-control" style="max-width:360px" placeholder="https://headscale.example.com" value="' + esc(tsLoginServer) + '" spellcheck="false" autocapitalize="off">'
-    +   '<span></span>'
-    + '</div>'
-    + '<div class="ts-kv">'
-    +   '<label class="ts-k" for="tsHost">Node name</label>'
-    +   '<input id="tsHost" class="form-control" style="max-width:280px" value="' + esc(tsDefaultHost) + '" spellcheck="false">'
-    +   '<span></span>'
-    + '</div>'
-    + '<div class="ts-note" style="margin:2px 0 12px">This is how the player will appear in your device list.</div>'
-    + '<button id="tsConnect" class="btn btn-primary" onclick="tsDoConnect()">Connect</button>'
+    + fields
+    + '<button id="tsConnect" class="btn btn-primary" onclick="tsDoConnect()">' + connectLabel + '</button>'
     + '<span id="tsConnectMsg" class="ts-msg"></span>'
-    + '<details class="ts-adv" style="margin-top:14px"><summary>Advanced: use a pre-auth key instead</summary>'
-    +   '<div class="ts-note" style="margin:8px 0">Paste a pre-auth key from your Tailscale or Headscale admin console to enroll without the login link. The key is used once and never stored on the player.</div>'
-    +   '<input id="tsKey" class="form-control" style="max-width:420px" placeholder="tskey-auth-..." spellcheck="false" autocomplete="off">'
-    + '</details>'
+    + adv
     + '</div>'
     + authBlock + cardNotes();
 }
 
 function renderConnected(st){
+  const label = TS_LABEL[tsBackend] || 'your network';
   let peers = '';
   if (st.peers && st.peers.length){
-    peers = '<div class="ts-card"><strong>Your tailnet devices</strong>'
+    peers = '<div class="ts-card"><strong>Your ' + esc(label) + ' devices</strong>'
       + '<table class="ts-peers"><thead><tr><th>Device</th><th>Address</th><th>OS</th><th></th></tr></thead><tbody>';
     st.peers.forEach(p => {
-      peers += '<tr><td>' + esc(p.hostName || p.dnsName) + '</td><td class="ts-mono">' + esc(p.ipv4) + '</td><td>' + esc(p.os) + '</td><td>' + pill(p.online) + '</td></tr>';
+      peers += '<tr><td>' + esc(p.name || p.ip) + '</td><td class="ts-mono">' + esc(p.ip) + '</td><td>' + esc(p.os) + '</td><td>' + pill(p.online) + '</td></tr>';
     });
     peers += '</tbody></table></div>';
   }
-  const name = st.dnsName || st.hostName;
+  const name = st.name || '';
+  const ip = st.ip || '';
+  const idRow = (st.nodeId && tsBackend === 'zerotier')
+    ? '<span class="ts-k">Node ID</span><span class="ts-mono">' + esc(st.nodeId) + '</span>' + copyBtn(st.nodeId) : '';
   return '<div class="ts-card">'
     + '<div class="ts-row" style="justify-content:space-between">'
-    +   '<strong>This player is on your tailnet</strong>' + pill(st.self ? st.self.online : true)
+    +   '<strong>This player is connected via ' + esc(label) + '</strong>' + pill(true)
     + '</div>'
     + '<div class="ts-kv" style="margin-top:12px">'
-    +   '<span class="ts-k">Address</span><span class="ts-mono">' + esc(st.ipv4) + '</span>' + copyBtn(st.ipv4)
+    +   (ip ? '<span class="ts-k">Address</span><span class="ts-mono">' + esc(ip) + '</span>' + copyBtn(ip) : '')
     +   (name ? '<span class="ts-k">Name</span><span class="ts-mono">' + esc(name) + '</span>' + copyBtn(name) : '')
+    +   idRow
     + '</div>'
-    + '<div class="ts-note" style="margin:8px 0 14px">Reach this player at the address or name above from any device signed in to your network (Tailscale or Headscale) &mdash; the FPP UI at <span class="ts-mono">http://' + esc(st.ipv4) + '/</span>, or SSH.</div>'
+    + (ip ? '<div class="ts-note" style="margin:8px 0 14px">Reach this player at the address or name above from any device on your ' + esc(label) + ' network &mdash; the FPP UI at <span class="ts-mono">http://' + esc(ip) + '/</span>, or SSH.</div>' : '')
     + '<div class="ts-row">'
     +   '<button class="btn btn-outline-secondary" onclick="tsSimplePost(\'disconnect.php\',this,\'Disconnecting\')">Disconnect</button>'
     +   '<button class="btn btn-outline-secondary" onclick="tsSimplePost(\'repair.php\',this,\'Repairing\')">Repair install</button>'
@@ -242,9 +304,18 @@ function renderConnected(st){
 }
 
 function cardNotes(){
+  const be = tsBackend;
+  let keyNote = '';
+  if (be === 'tailscale' || be === 'headscale'){
+    keyNote = 'Node keys expire per your setting (Tailscale default 180 days); when that happens, just click Connect again. For an always-on show player you can disable key expiry for this node in your admin console. ';
+  } else if (be === 'netbird'){
+    keyNote = 'If your NetBird setup uses expiring keys, you may need to re-authorize periodically &mdash; just click Connect again. ';
+  } else if (be === 'zerotier'){
+    keyNote = 'If the node ever shows &ldquo;not authorized&rdquo;, approve it again in your ZeroTier controller. ';
+  }
   return '<div class="ts-card" style="background:var(--ts-bg)"><div class="ts-note">'
     + '<strong>Good to know.</strong> '
-    + 'Node keys expire per your Tailscale/Headscale setting (Tailscale default 180 days); when that happens, just click Connect again. For an always-on show player you can disable key expiry for this node in your admin console. '
+    + keyNote
     + 'A major FPP OS upgrade can remove the client &mdash; use <em>Repair install</em>, then Connect if needed. '
     + 'If this player also runs another WireGuard/VPN tunnel, the two can fight over routes; run only one at a time.'
     + '</div></div>';
@@ -253,7 +324,8 @@ function cardNotes(){
 async function tsDoInstall(){
   const btn = document.getElementById('tsInstall'), msg = document.getElementById('tsInstallMsg');
   btn.disabled = true; msg.className = 'ts-msg'; msg.innerHTML = ' <span class="ts-spin"></span> Installing (this can take a minute)&hellip;';
-  const d = await tsPost('install.php');
+  const fd = new FormData(); fd.append('backend', tsBackend);
+  const d = await tsPost('install.php', fd);
   msg.className = 'ts-msg ' + (d.ok ? 'ok' : 'err'); msg.textContent = ' ' + (d.message || (d.ok ? 'Installed.' : 'Install failed.'));
   btn.disabled = false;
   if (d.ok) tsRefresh();
@@ -261,31 +333,46 @@ async function tsDoInstall(){
 
 async function tsDoConnect(){
   const btn = document.getElementById('tsConnect'), msg = document.getElementById('tsConnectMsg');
-  const host = (document.getElementById('tsHost')||{}).value || '';
-  const key  = (document.getElementById('tsKey')||{}).value || '';
-  const be   = (document.getElementById('tsBackend')||{}).value || tsBackend || 'tailscale';
-  const ls   = ((document.getElementById('tsLogin')||{}).value || '').trim();
-  if (be === 'headscale' && !/^https:\/\/[A-Za-z0-9.\-]+/.test(ls)){
-    msg.className = 'ts-msg err'; msg.textContent = ' Enter your Headscale server URL (https://...).'; return;
+  const be  = tsBackend;
+  const fd  = new FormData(); fd.append('backend', be);
+  const err = (m) => { msg.className = 'ts-msg err'; msg.textContent = ' ' + m; };
+
+  if (be === 'tailscale' || be === 'headscale'){
+    const host = ((document.getElementById('tsHost')||{}).value || '').trim();
+    fd.append('hostname', host);
+    if (be === 'headscale'){
+      const ls = ((document.getElementById('tsLogin')||{}).value || '').trim();
+      if (!/^https:\/\/[A-Za-z0-9.\-]+/.test(ls)){ err('Enter your Headscale server URL (https://...).'); return; }
+      fd.append('loginServer', ls);
+    }
+    const key = ((document.getElementById('tsKey')||{}).value || '').trim();
+    if (key) fd.append('authkey', key);
+  } else if (be === 'zerotier'){
+    const nid = ((document.getElementById('tsNet')||{}).value || '').trim();
+    if (!/^[0-9a-fA-F]{16}$/.test(nid)){ err('Enter your 16-character ZeroTier Network ID.'); return; }
+    fd.append('networkId', nid);
+  } else if (be === 'netbird'){
+    const m = ((document.getElementById('tsMgmt')||{}).value || '').trim();
+    if (m && !/^https?:\/\/[A-Za-z0-9.\-]+/.test(m)){ err('Management URL must look like https://netbird.example.com.'); return; }
+    if (m) fd.append('managementUrl', m);
+    const key = ((document.getElementById('tsKey')||{}).value || '').trim();
+    if (key) fd.append('authkey', key);
   }
-  const fd = new FormData();
-  fd.append('hostname', host.trim());
-  fd.append('backend', be);
-  if (be === 'headscale') fd.append('loginServer', ls);
-  if (key.trim()) fd.append('authkey', key.trim());
+
   btn.disabled = true; msg.className = 'ts-msg'; msg.innerHTML = ' <span class="ts-spin"></span> Starting&hellip;';
   tsConnecting = true;
   const d = await tsPost('connect.php', fd);
-  if (!d.ok){ msg.className = 'ts-msg err'; msg.textContent = ' ' + (d.message || 'Could not start.'); btn.disabled = false; tsConnecting = false; return; }
+  if (!d.ok){ err(d.message || 'Could not start.'); btn.disabled = false; tsConnecting = false; return; }
   msg.className = 'ts-msg ok'; msg.textContent = ' ' + (d.message || 'Started.');
   tsRefresh();
 }
 
 function tsBackendChange(){
-  const b = (document.getElementById('tsBackend')||{}).value || 'tailscale';
-  tsBackend = b;
-  const r = document.getElementById('tsLsRow');
-  if (r) r.style.display = (b === 'headscale') ? '' : 'none';
+  tsBackend = (document.getElementById('tsBackend')||{}).value || 'tailscale';
+  tsSetHint();
+  tsConnecting = false;
+  tsLastState = '';     // force a fresh render for the newly selected backend
+  tsRender();
 }
 
 async function tsSimplePost(file, btn, verb){
@@ -305,8 +392,8 @@ async function tsDoLogout(btn){
 function tsWizFlags(){
   const s = tsStatus || {};
   const installed  = !!s.installed;
-  const connecting = !!s.authUrl;
-  const connected  = !!(s.ipv4 && s.backendState === 'Running');
+  const connecting = !!(s.authUrl || s.joinHint);
+  const connected  = s.state === 'connected';
   return {installed, connecting, connected};
 }
 function tsWizSteps(){
@@ -315,13 +402,12 @@ function tsWizSteps(){
     { tag:'Step 1 of 5', title:'You&rsquo;ll need a Tailscale account (or a Headscale server)', done:false,
       html:'This plugin joins the player to a private mesh network. Most people use <strong>Tailscale</strong> (free hosted account); advanced users can point it at their own <strong>Headscale</strong> server instead. You won&rsquo;t type a password here &mdash; when you authorize the player in Step 4, a link opens the sign-in page.'
          + '<div class="ts-note" style="margin-top:10px">Already set up? Skip ahead.</div>' },
-    { tag:'Step 2 of 5', title:'Install Tailscale on this player', done:f.installed,
-      html:'On the main page, click <strong>Install Tailscale</strong>. It adds the official Tailscale client for your device '
-         + '(<span id="tsWizPlat">this device</span>) &mdash; no typing, just one button.'
+    { tag:'Step 2 of 5', title:'Pick your network &amp; install the client', done:f.installed,
+      html:'Choose your network at the top &mdash; <strong>Tailscale</strong> (easiest), <strong>Headscale</strong>, <strong>ZeroTier</strong> or <strong>NetBird</strong> &mdash; then click <strong>Install</strong>. '
+         + 'It adds the official client for your device (<span id="tsWizPlat">this device</span>); no typing, just one button.'
          + (f.installed ? '<div class="ts-note" style="margin-top:10px">&#10003; Already installed on this player.</div>' : '') },
-    { tag:'Step 3 of 5', title:'Choose network, name it &amp; click Connect', done:(f.connecting||f.connected),
-      html:'Pick <strong>Tailscale</strong> (hosted) or <strong>Headscale</strong> (enter your server URL), give the player a name '
-         + '(how it appears in your device list), then click <strong>Connect</strong>. The name defaults to this player&rsquo;s hostname.' },
+    { tag:'Step 3 of 5', title:'Enter your network details &amp; Connect', done:(f.connecting||f.connected),
+      html:'Fill in what your network needs &mdash; a node name (Tailscale/Headscale), your Headscale server URL, a ZeroTier <strong>Network ID</strong>, or a NetBird management URL &mdash; then click <strong>Connect</strong>.' },
     { tag:'Step 4 of 5', title:'Authorize this player', done:f.connected,
       html:'A <strong>login link</strong> and a <strong>QR code</strong> will appear. Open the link on any device, or scan the QR with your phone, '
          + 'sign in to your Tailscale or Headscale account, and approve this device. That&rsquo;s a one-time step &mdash; you won&rsquo;t do it again to connect from outside.' },
@@ -364,32 +450,30 @@ async function tsRender(){
   const body = document.getElementById('tsBody');
   if (!st.installed){
     const d = await tsGet('detect.php');
-    if (tsLastState !== 'notinstalled'){ body.innerHTML = renderNotInstalled(d); tsLastState='notinstalled'; }
+    const tag = 'notinstalled:' + tsBackend;
+    if (tsLastState !== tag){ body.innerHTML = renderNotInstalled(d); tsLastState = tag; }
     return;
   }
-  const connected = st.ipv4 && st.backendState === 'Running';
-  if (connected){
+  if (st.state === 'connected'){
     tsConnecting = false;
-    body.innerHTML = renderConnected(st); tsLastState = 'connected';
+    body.innerHTML = renderConnected(st); tsLastState = 'connected:' + tsBackend;
     return;
   }
-  // Not connected: show connect card (+ auth URL/QR when available). Re-render
-  // when the auth URL appears or state changes, but don't clobber the input the
-  // user is typing in unless we're swapping in the QR block.
-  const sig = 'connect:' + (st.authUrl ? '1' : '0') + ':' + (tsConnecting?'c':'');
+  // Not connected: show connect card (+ auth URL / QR / join hint when available).
+  // Re-render on meaningful changes, but don't clobber what the user is typing.
+  const sig = 'connect:' + tsBackend + ':' + (st.authUrl?'u':'') + (st.joinHint?'j':'') + (tsConnecting?'c':'');
   if (tsLastState !== sig){
-    const hostInput = document.getElementById('tsHost');
-    if (hostInput) tsDefaultHost = hostInput.value;
-    const lsInput = document.getElementById('tsLogin');
-    if (lsInput) tsLoginServer = lsInput.value;
-    const beSel = document.getElementById('tsBackend');
-    if (beSel) tsBackend = beSel.value;
+    const hostInput = document.getElementById('tsHost'); if (hostInput) tsDefaultHost = hostInput.value;
+    const lsInput   = document.getElementById('tsLogin'); if (lsInput) tsLoginServer = lsInput.value;
+    const mgmtInput = document.getElementById('tsMgmt'); if (mgmtInput) tsManagementUrl = mgmtInput.value;
+    const netInput  = document.getElementById('tsNet'); if (netInput) tsNetworkId = netInput.value;
     body.innerHTML = renderConnect(st); tsLastState = sig;
   }
 }
 
 function tsRefresh(){ tsRender(); }
 (async function loop(){
+  tsSetHint();
   await tsRender();
   // First-visit: open the walkthrough at the most useful step.
   if (!tsOnboardingSeen && !tsWizAutoChecked) { tsWizAutoChecked = true; tsWizOpen(tsWizSuggestStep()); }

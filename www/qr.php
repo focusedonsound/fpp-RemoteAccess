@@ -16,6 +16,15 @@ if (!$ok) {
         $ok = (bool)preg_match('#^' . $q . '/[A-Za-z0-9/_\-]+$#', $data);
     }
 }
+// NetBird's login URL points at the user's own identity provider (any host), so
+// accept a generic https URL for that backend. qrencode only draws the text; it
+// never fetches it, and the user opens it in their own browser.
+if (!$ok) {
+    $cfg = ts_read_cfg();
+    if (($cfg['backend'] ?? '') === 'netbird') {
+        $ok = (bool)preg_match('#^https://[A-Za-z0-9.\-]+(:\d{1,5})?/[A-Za-z0-9./_%:?=&#~\-]*$#', $data);
+    }
+}
 if (!$ok) {
     http_response_code(400);
     header('Content-Type: text/plain');

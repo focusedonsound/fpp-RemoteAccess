@@ -4,6 +4,12 @@
 const TS_REPO      = 'fpp-RemoteAccess';
 const TS_SBIN_CTL  = '/usr/local/sbin/fpp-remoteaccess-ctl';
 
+// The supported backends. Tailscale/Headscale share the tailscale client.
+function ts_valid_backend($b) {
+    $b = is_string($b) ? trim($b) : '';
+    return in_array($b, ['tailscale', 'headscale', 'zerotier', 'netbird'], true) ? $b : 'tailscale';
+}
+
 function ts_media()   { return getenv('MEDIADIR') ?: '/home/fpp/media'; }
 function ts_cfg_dir() { return ts_media() . '/plugindata/' . TS_REPO; }
 function ts_cfg_file(){ return ts_cfg_dir() . '/remoteaccess.json'; }
