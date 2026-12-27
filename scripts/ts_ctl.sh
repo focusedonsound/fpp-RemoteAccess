@@ -310,9 +310,9 @@ ts_install() {
     log "install[tailscale]: arch=$a distro=$distro codename=$codename"
     apt-get install -y qrencode jq curl >/dev/null 2>&1 || true
     install -d -m 0755 /usr/share/keyrings
-    curl -fsSL "https://pkgs.tailscale.com/stable/${distro}/${codename}.noarmor.gpg" -o "$TS_KEYRING" \
+    curl -fsSL --connect-timeout 10 --max-time 60 "https://pkgs.tailscale.com/stable/${distro}/${codename}.noarmor.gpg" -o "$TS_KEYRING" \
         || die "could not fetch Tailscale signing key for ${distro}/${codename} (check internet / unsupported release)"
-    curl -fsSL "https://pkgs.tailscale.com/stable/${distro}/${codename}.tailscale-keyring.list" -o "$TS_APT_LIST" \
+    curl -fsSL --connect-timeout 10 --max-time 60 "https://pkgs.tailscale.com/stable/${distro}/${codename}.tailscale-keyring.list" -o "$TS_APT_LIST" \
         || die "could not fetch Tailscale apt list for ${distro}/${codename}"
     chmod 0644 "$TS_KEYRING" "$TS_APT_LIST" 2>/dev/null || true
     apt-get update >/dev/null 2>&1 || true
@@ -331,7 +331,7 @@ ts_install() {
     daemon_start "tailscaled"
     systemctl is-active --quiet tailscaled 2>/dev/null \
         && log "install[tailscale]: tailscaled active ($(tailscale version 2>/dev/null | head -n1)); state persisted on media" \
-        || log "install[tailscale]: WARNING tailscaled did not become active; reboot or Repair may help"
+        || log "install[tailscale]: WARNING tailscaled did not become active; try Repair"
 }
 
 ts_up() {
@@ -395,13 +395,13 @@ zt_install() {
     apt-get install -y curl gnupg jq qrencode ca-certificates >/dev/null 2>&1 || true
     install -d -m 0755 /usr/share/keyrings
     key="/usr/share/keyrings/zerotier.gpg"
-    curl -fsSL "https://raw.githubusercontent.com/zerotier/ZeroTierOne/master/doc/contact%40zerotier.com.gpg" 2>/dev/null | gpg --dearmor -o "$key" 2>/dev/null \
+    curl -fsSL --connect-timeout 10 --max-time 60 "https://raw.githubusercontent.com/zerotier/ZeroTierOne/master/doc/contact%40zerotier.com.gpg" 2>/dev/null | gpg --dearmor -o "$key" 2>/dev/null \
         || die "could not fetch the ZeroTier signing key"
     chmod 0644 "$key" 2>/dev/null || true
     # ZeroTier does not package every Debian codename (e.g. trixie); fall back to
     # bookworm, whose package runs fine on newer releases.
     ztcode="${codename:-bookworm}"
-    if ! curl -fsSL "https://download.zerotier.com/debian/${ztcode}/dists/${ztcode}/Release" >/dev/null 2>&1; then
+    if ! curl -fsSL --connect-timeout 10 --max-time 60 "https://download.zerotier.com/debian/${ztcode}/dists/${ztcode}/Release" >/dev/null 2>&1; then
         log "install[zerotier]: no repo for '${ztcode}', falling back to bookworm"
         ztcode="bookworm"
     fi
@@ -412,7 +412,7 @@ zt_install() {
     daemon_start "zerotier-one"
     systemctl is-active --quiet zerotier-one 2>/dev/null \
         && log "install[zerotier]: zerotier-one active ($(zerotier-cli -v 2>/dev/null)); state persisted on media" \
-        || log "install[zerotier]: WARNING zerotier-one did not become active; reboot or Repair may help"
+        || log "install[zerotier]: WARNING zerotier-one did not become active; try Repair"
 }
 
 zt_up() {
@@ -467,7 +467,7 @@ nb_install() {
     apt-get install -y curl gnupg jq qrencode ca-certificates >/dev/null 2>&1 || true
     install -d -m 0755 /usr/share/keyrings
     key="/usr/share/keyrings/netbird.gpg"
-    curl -fsSL "https://pkgs.netbird.io/debian/public.key" 2>/dev/null | gpg --dearmor -o "$key" 2>/dev/null \
+    curl -fsSL --connect-timeout 10 --max-time 60 "https://pkgs.netbird.io/debian/public.key" 2>/dev/null | gpg --dearmor -o "$key" 2>/dev/null \
         || die "could not fetch the NetBird signing key"
     chmod 0644 "$key" 2>/dev/null || true
     echo "deb [signed-by=${key}] https://pkgs.netbird.io/debian stable main" > /etc/apt/sources.list.d/netbird.list
@@ -479,7 +479,7 @@ nb_install() {
     daemon_start "netbird"
     systemctl is-active --quiet netbird 2>/dev/null \
         && log "install[netbird]: netbird active ($(netbird version 2>/dev/null)); state persisted on media" \
-        || log "install[netbird]: WARNING netbird service did not become active; reboot or Repair may help"
+        || log "install[netbird]: WARNING netbird service did not become active; try Repair"
 }
 
 nb_up() {

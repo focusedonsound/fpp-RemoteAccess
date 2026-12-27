@@ -35,8 +35,8 @@ log() { mkdir -p "${MEDIA_DIR}/logs" 2>/dev/null || true; echo "[$(date '+%F %T'
 # Re-lay the privileged helper + sudoers for the web UI if an OS upgrade wiped
 # them (jq is gone too post-reflash, so fpp_install.sh redeploys everything).
 if [[ ! -x "$HELPER" || ! -f "$SUDOERS" ]]; then
-    log "helper/sudoers missing (post-OS-upgrade?); re-running install to redeploy"
-    bash "${SELF}/fpp_install.sh" >/dev/null 2>&1 || true
+    log "helper/sudoers missing (post-OS-upgrade?); redeploying install detached (does not block fppd startup)"
+    setsid bash -c "bash '${SELF}/fpp_install.sh' >>'$LOG' 2>&1" </dev/null >/dev/null 2>&1 &
 fi
 
 # Only self-heal the VPN if the user activated a backend (client install/connect).
