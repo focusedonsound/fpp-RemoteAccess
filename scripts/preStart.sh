@@ -32,52 +32,43 @@ log() { mkdir -p "${MEDIA_DIR}/logs" 2>/dev/null || true; echo "[$(date '+%F %T'
 # Nothing to do unless the plugin was actually set up.
 [[ -f "$CFG" ]] || exit 0
 
-# Re-lay the privileged helper + sudoers for the web UI if an OS upgrade wiped
-# them (jq is gone too post-reflash, so fpp_install.sh redeploys everything).
-if [[ ! -x "$HELPER" || ! -f "$SUDOERS" ]]; then
-    log "helper/sudoers missing (post-OS-upgrade?); redeploying install detached (does not block fppd startup)"
-    setsid bash -c "bash '${SELF}/fpp_install.sh' >>'$LOG' 2>&1" </dev/null >/dev/null 2>&1 &
-fi
+# All healing - reinstalling the wiped client AND re-laying the root helper +
+# sudoers - is done by a DETACHED `ts_ctl selfheal`, never inline, so nothing
+# heavy runs synchronously at fppd startup. preStart only decides whether to
+# launch it; it never runs the installer itself.
+need_heal=no
+[[ ! -x "$HELPER" || ! -f "$SUDOERS" ]] && need_heal=yes   # OS upgrade wiped the root helper
 
-# Only self-heal the VPN if the user activated a backend (client install/connect).
-[[ -f "${STATE_DIR}/activated" ]] || exit 0
+activated=no
+[[ -f "${STATE_DIR}/activated" ]] && activated=yes
 
-# Read the active backend without jq (jq may be wiped until self-heal reinstalls it).
+# Nothing configured and the helper is intact -> nothing to do.
+[[ "$need_heal" == "no" && "$activated" == "no" ]] && exit 0
+
+# Active backend, read without jq (jq may be wiped until self-heal reinstalls it).
 backend="$(sed -n 's/.*"backend"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$CFG" 2>/dev/null | head -n1)"
 [[ -n "$backend" ]] || backend="tailscale"
 networkid="$(sed -n 's/.*"networkId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$CFG" 2>/dev/null | head -n1)"
 
-# bin/daemon to health-check, and how to tell the state is already on media.
-persisted=no
-case "$backend" in
-    tailscale|headscale)
-        bin="tailscale"; daemon="tailscaled"
-        [[ -f /etc/systemd/system/tailscaled.service.d/10-fpp-remoteaccess.conf ]] && persisted=yes ;;
-    zerotier)
-        bin="zerotier-cli"; daemon="zerotier-one"
-        [[ -L /var/lib/zerotier-one ]] && persisted=yes ;;
-    netbird)
-        bin="netbird"; daemon="netbird"
-        [[ -L /var/lib/netbird ]] && persisted=yes ;;
-    *)  exit 0 ;;
-esac
-
-launch_selfheal() {
-    setsid bash -c "'$CTL' selfheal --backend='$backend' ${networkid:+--networkid='$networkid'} >>'$LOG' 2>&1" </dev/null >/dev/null 2>&1 &
-}
-
-# Fast path: client present and daemon active = nothing broken.
-if command -v "$bin" >/dev/null 2>&1 && systemctl is-active --quiet "$daemon" 2>/dev/null; then
-    # One-time: if a pre-0.6 install never relocated its state onto media, do it
-    # now (brief daemon blip in the background) so the NEXT OS upgrade is seamless.
-    if [[ "$persisted" != "yes" ]]; then
-        log "relocating $backend state onto media partition (one-time)"
-        launch_selfheal
+# If a backend was activated, also heal when the client/daemon isn't up or the
+# node state hasn't been relocated onto the media partition yet.
+if [[ "$activated" == "yes" ]]; then
+    case "$backend" in
+        tailscale|headscale) bin="tailscale";   daemon="tailscaled"
+            [[ -f /etc/systemd/system/tailscaled.service.d/10-fpp-remoteaccess.conf ]] || need_heal=yes ;;
+        zerotier)            bin="zerotier-cli"; daemon="zerotier-one"
+            [[ -L /var/lib/zerotier-one ]] || need_heal=yes ;;
+        netbird)             bin="netbird";      daemon="netbird"
+            [[ -L /var/lib/netbird ]] || need_heal=yes ;;
+        *)                   bin="tailscale";    daemon="tailscaled" ;;
+    esac
+    if ! command -v "$bin" >/dev/null 2>&1 || ! systemctl is-active --quiet "$daemon" 2>/dev/null; then
+        need_heal=yes
     fi
-    exit 0
 fi
 
-# Client or daemon not ready (likely a fresh OS after upgrade): heal in background.
-log "self-heal needed for $backend (client/daemon not ready); launching in background"
-launch_selfheal
+[[ "$need_heal" == "no" ]] && exit 0
+
+log "launching detached self-heal (backend=$backend)"
+setsid bash -c "'$CTL' selfheal --backend='$backend' ${networkid:+--networkid='$networkid'} >>'$LOG' 2>&1" </dev/null >/dev/null 2>&1 &
 exit 0

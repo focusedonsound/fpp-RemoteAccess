@@ -33,6 +33,8 @@ UP_OUT="${STATE_DIR}/up.out"
 UP_PID="${STATE_DIR}/up.pid"
 ACTIVATED="${STATE_DIR}/activated"
 IDENTITY_DIR="${STATE_DIR}/identity"
+SBIN_CTL="/usr/local/sbin/fpp-remoteaccess-ctl"
+SUDOERS_FILE="/etc/sudoers.d/fpp-remoteaccess"
 
 log() { mkdir -p "${MEDIA_DIR}/logs" 2>/dev/null || true; echo "[$(date '+%F %T')] [fpp-RemoteAccess ctl] $*" >> "$LOG_FILE" 2>/dev/null || true; }
 json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/ /g' | awk 'BEGIN{printf"\""}{printf"%s",$0}END{printf"\""}'; }
@@ -215,6 +217,35 @@ platform()    { local m=""; [[ -r /proc/device-tree/model ]] && m="$(tr -d '\000
 arch_supported() { case "$(arch)" in armhf|arm64|amd64|386|arm) return 0;; *) return 1;; esac; }
 
 require_root() { [[ "$(id -u)" -eq 0 ]] || die "must run as root"; }
+
+# Re-lay the root control script + scoped sudoers rule if an OS upgrade wiped
+# them. Idempotent and tiny (one file copy + one validated sudoers file) - this
+# lives in the control script, called by the DETACHED boot self-heal, so the
+# installer is never re-run from a lifecycle hook. Mirrors fpp_install.sh.
+redeploy_privilege() {
+    local src tmp
+    src="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+    if [[ ! -x "$SBIN_CTL" && -f "$src" ]]; then
+        install -o root -g root -m 0755 "$src" "$SBIN_CTL" 2>/dev/null \
+            && log "selfheal: reinstalled control script at $SBIN_CTL" \
+            || log "selfheal: WARNING could not install $SBIN_CTL"
+    fi
+    if [[ ! -f "$SUDOERS_FILE" ]]; then
+        tmp="$(mktemp 2>/dev/null || true)"
+        if [[ -n "$tmp" ]]; then
+            printf 'fpp ALL=(root) NOPASSWD: %s\n' "$SBIN_CTL" > "$tmp"
+            chmod 0440 "$tmp" 2>/dev/null || true
+            if visudo -cf "$tmp" >/dev/null 2>&1; then
+                install -o root -g root -m 0440 "$tmp" "$SUDOERS_FILE" 2>/dev/null \
+                    && log "selfheal: reinstalled scoped sudoers at $SUDOERS_FILE" \
+                    || log "selfheal: WARNING could not install $SUDOERS_FILE"
+            else
+                log "selfheal: WARNING generated sudoers failed validation"
+            fi
+            rm -f "$tmp"
+        fi
+    fi
+}
 
 # Kill any detached `... up` we previously launched (its whole process group).
 kill_up() {
@@ -583,9 +614,12 @@ case "$VERB" in
         # the client. Reinstalls what is missing and brings the daemon back up on
         # the persisted node identity. Only acts if the user activated a backend.
         require_root; ensure_dirs
+        # Re-lay the root helper + sudoers first (idempotent) so the web UI works
+        # after an OS upgrade - without re-running the installer from the hook.
+        redeploy_privilege
         if [[ ! -f "$ACTIVATED" ]]; then
-            log "selfheal[$BACKEND]: plugin not activated; nothing to do"
-            printf '{"ok":true,"message":"Nothing to heal."}\n'; exit 0
+            log "selfheal[$BACKEND]: helper ensured; plugin not activated, no VPN to heal"
+            printf '{"ok":true,"message":"Helper ensured; nothing else to heal."}\n'; exit 0
         fi
         heal_daemon="$(backend_daemon "$BACKEND")"
         if backend_installed "$BACKEND"; then
