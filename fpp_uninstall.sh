@@ -13,6 +13,14 @@ OLD_SUDOERS_FILE="/etc/sudoers.d/fpp-tailscale"
 
 log() { echo "[$PLUGIN_ID] $*"; }
 
+# Restore any VPN state we relocated onto the media partition back to the system
+# locations BEFORE FPP removes the plugin directory, so the client keeps working
+# (node identity intact) after the plugin is gone. Runs as root (uninstall does).
+CTL="${MEDIA_DIR}/plugins/${REPO}/scripts/ts_ctl.sh"
+if [[ -f "$CTL" ]]; then
+    bash "$CTL" depersist >/dev/null 2>&1 || true
+fi
+
 # Stop any detached interactive login we started.
 if [[ -f "${STATE_DIR}/up.pid" ]]; then
     PID="$(cat "${STATE_DIR}/up.pid" 2>/dev/null)"

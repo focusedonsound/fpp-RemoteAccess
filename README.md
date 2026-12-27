@@ -42,8 +42,10 @@ just points it at your server with `--login-server`. ZeroTier (`zerotier-one`) a
   controller). No SSH, no typing keys.
 - **Live status**: this node's address and name (with copy buttons), online state, and your
   other devices.
-- **Disconnect / Reconnect / Log out**, and a **Repair install** button to recover after a
-  major FPP OS upgrade.
+- **Survives FPP OS upgrades automatically** — the node identity is kept on the media partition,
+  so on the next boot the player re-installs the client and reconnects itself **with no
+  re-authorization**. A manual **Repair install** button remains as a fallback.
+- **Disconnect / Reconnect / Log out.**
 - **Advanced**: paste a pre-auth key (Tailscale/Headscale) or setup key (NetBird) to enroll
   non-interactively. The key is used once and **never stored** on the player.
 
@@ -68,9 +70,12 @@ The plugin is a thin, safe management layer around each network's official clien
   so the browser never talks to a daemon port directly.
 - Any secret you enter to authorize the node (login URL, pre-auth key, or NetBird setup key) is
   used **once** and is not written to disk by the plugin. What keeps the player connected
-  afterward is the node identity each client manages in its own state dir
-  (`/var/lib/tailscale`, `/var/lib/zerotier-one`, or `/etc/netbird`) — so you never re-enter a
-  code to connect from outside.
+  afterward is the node identity each client manages in its own state dir — so you never re-enter
+  a code to connect from outside. The plugin relocates that state dir onto FPP's **media
+  partition** (via a symlink) so it survives an OS re-image, and a root boot script
+  (`scripts/preStart.sh`, which FPP runs on every start) re-installs the client and restarts it
+  on the saved identity after an upgrade. The private key is kept in a **root-only** directory and
+  is excluded from FPP's config backup.
 
 ## Good to know
 
@@ -78,16 +83,20 @@ The plugin is a thin, safe management layer around each network's official clien
   (Tailscale default **180 days**) — just click **Connect** again, or disable key expiry for the
   node. ZeroTier nodes stay authorized until you deauthorize them in your controller; NetBird
   follows your setup-key / SSO policy.
-- **OS upgrades:** a major FPP OS upgrade can remove the client and its state. Use **Repair
-  install**, then **Connect** if a re-authorization is needed.
+- **OS upgrades (handled automatically):** an FPP *Upgrade OS* re-images the OS and wipes the
+  client package — but the node identity is preserved on the media partition, so on the next boot
+  the player re-installs the client and reconnects **on the same identity, with no
+  re-authorization**. The only case needing a one-time re-auth is a *full* re-image (e.g. 32-bit →
+  64-bit, or a fresh SD flash) that also wipes the media partition.
 - **Other VPNs:** if the player also runs another WireGuard/VPN tunnel, the two can fight over
   routes. Run only one at a time.
 - **Telemetry:** for Tailscale/Headscale the plugin configures `tailscaled` with
   `--no-logs-no-support`, which disables uploading the client's logs.
-- **Backups stay safe:** the node's private key lives only in the client's own state dir
-  (`/var/lib/tailscale`, `/var/lib/zerotier-one`, or `/etc/netbird`), never in `plugindata/`,
-  so your WireGuard key is never copied into an FPP config backup. After a major OS upgrade that
-  wipes it, one click (**Repair** → **Connect**) re-enrolls the player.
+- **Backups stay safe:** the node's private key lives in a root-only state dir on the media
+  partition (`plugins/fpp-RemoteAccess/state/identity/`), never in `plugindata/` or the config
+  directory, so it is **not** copied into FPP's configuration backup (the small, shareable one).
+  A full "File Copy" backup that clones the entire media partition will contain it, as any
+  whole-disk backup would — keep that backup private.
 - **Uninstalling** the plugin leaves the client installed and the node on your network (you
   stay in control from the admin console) and keeps your settings in
   `plugindata/fpp-RemoteAccess/`.

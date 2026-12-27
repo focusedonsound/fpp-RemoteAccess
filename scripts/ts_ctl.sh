@@ -19,9 +19,11 @@
 #   repair  --backend=<b>
 #   up      --backend=<b> [--hostname=<label>] [--loginserver=<url>]
 #                         [--managementurl=<url>] [--networkid=<16hex>] [--authkeyfile=<path>]
-#   down    --backend=<b> [--networkid=<16hex>]
-#   logout  --backend=<b> [--networkid=<16hex>]
-#   status  --backend=<b> [--networkid=<16hex>]
+#   down     --backend=<b> [--networkid=<16hex>]
+#   logout   --backend=<b> [--networkid=<16hex>]
+#   status   --backend=<b> [--networkid=<16hex>]
+#   selfheal --backend=<b> [--networkid=<16hex>]   (boot: reinstall + reconnect)
+#   depersist                                       (uninstall: state -> system)
 set -uo pipefail
 
 MEDIA_DIR="/home/fpp/media"
@@ -29,13 +31,181 @@ STATE_DIR="${MEDIA_DIR}/plugins/fpp-RemoteAccess/state"
 LOG_FILE="${MEDIA_DIR}/logs/plugin-fpp-RemoteAccess.log"
 UP_OUT="${STATE_DIR}/up.out"
 UP_PID="${STATE_DIR}/up.pid"
+ACTIVATED="${STATE_DIR}/activated"
+IDENTITY_DIR="${STATE_DIR}/identity"
 
 log() { mkdir -p "${MEDIA_DIR}/logs" 2>/dev/null || true; echo "[$(date '+%F %T')] [fpp-RemoteAccess ctl] $*" >> "$LOG_FILE" 2>/dev/null || true; }
 json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/ /g' | awk 'BEGIN{printf"\""}{printf"%s",$0}END{printf"\""}'; }
 die() { log "ERROR: $*"; printf '{"ok":false,"message":%s}\n' "$(json_str "$*")"; exit 1; }
 
 ensure_dirs() { mkdir -p "$STATE_DIR" "${MEDIA_DIR}/logs" 2>/dev/null || true; }
-chown_fpp()   { id fpp >/dev/null 2>&1 && chown -R fpp:fpp "$STATE_DIR" 2>/dev/null || true; chown fpp:fpp "$LOG_FILE" 2>/dev/null || true; }
+# Hand working state to the fpp web user, but KEEP node private keys root-only:
+# the identity dir holds each client's secret key and must never be fpp-readable.
+chown_fpp() {
+    id fpp >/dev/null 2>&1 || { chown fpp:fpp "$LOG_FILE" 2>/dev/null || true; return 0; }
+    chown fpp:fpp "$STATE_DIR" 2>/dev/null || true
+    local f
+    for f in "$UP_OUT" "$UP_PID" "$ACTIVATED" "$STATE_DIR"/authkey.*; do
+        [[ -e "$f" ]] && chown fpp:fpp "$f" 2>/dev/null || true
+    done
+    chown fpp:fpp "$LOG_FILE" 2>/dev/null || true
+    if [[ -d "$IDENTITY_DIR" ]]; then
+        chown -R root:root "$IDENTITY_DIR" 2>/dev/null || true
+        chmod -R go-rwx    "$IDENTITY_DIR" 2>/dev/null || true
+    fi
+}
+
+# --- state persistence (survive an FPPOS "Upgrade OS") ----------------------
+# An FPPOS OS upgrade re-images the OS partition, wiping the VPN client, this
+# helper, the sudoers rule AND the client's node identity under /var/lib. The
+# media partition (where this plugin lives) survives. We relocate each client's
+# node identity onto media (Tailscale/Headscale via a systemd drop-in that moves
+# --state to a media file; ZeroTier/NetBird via a symlink of their state dir) so
+# it persists across upgrades; the boot self-heal (preStart.sh) then reinstalls
+# the wiped bits and the node rejoins with the SAME identity - no re-auth.
+# Private keys live in a root-only dir (see chown_fpp) and never enter FPP's
+# (small, shareable) config backup.
+backend_daemon() {
+    case "$1" in
+        tailscale|headscale) echo tailscaled ;;
+        zerotier)            echo zerotier-one ;;
+        netbird)             echo netbird ;;
+    esac
+}
+# Emits one "realpath|mediapath" per line: OS dirs relocated onto media via a
+# symlink. Tailscale/Headscale are NOT here - their systemd unit uses
+# StateDirectory= (which fights a symlink), so they persist via a drop-in that
+# points --state at a media file instead (see ts_persist).
+backend_state_map() {
+    case "$1" in
+        zerotier) echo "/var/lib/zerotier-one|${IDENTITY_DIR}/zerotier" ;;
+        netbird)  echo "/var/lib/netbird|${IDENTITY_DIR}/netbird"
+                  echo "/etc/netbird|${IDENTITY_DIR}/netbird-etc" ;;
+    esac
+}
+backend_installed() {
+    case "$1" in
+        tailscale|headscale) command -v tailscale   >/dev/null 2>&1 ;;
+        zerotier)            command -v zerotier-cli >/dev/null 2>&1 ;;
+        netbird)             command -v netbird      >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+daemon_start() {
+    local d="$1"
+    systemctl enable "$d" >/dev/null 2>&1 || true
+    systemctl start  "$d" >/dev/null 2>&1 || true
+    systemctl is-active --quiet "$d" 2>/dev/null || systemctl restart "$d" >/dev/null 2>&1 || true
+}
+# Relocate <real> onto <media> (on the surviving media partition) via a symlink.
+persist_dir() {
+    local real="$1" media="$2"
+    [[ -n "$real" && -n "$media" ]] || return 0
+    if [[ -L "$real" && "$(readlink "$real" 2>/dev/null)" == "$media" ]]; then
+        mkdir -p "$media"; chmod 700 "$media" 2>/dev/null || true; return 0
+    fi
+    mkdir -p "$(dirname "$media")"
+    # First time only: migrate the client's existing state into media.
+    if [[ ! -d "$media" || -z "$(ls -A "$media" 2>/dev/null)" ]]; then
+        mkdir -p "$media"
+        [[ -d "$real" && ! -L "$real" ]] && cp -a "$real/." "$media/" 2>/dev/null || true
+    fi
+    [[ -e "$real" || -L "$real" ]] && rm -rf "$real" 2>/dev/null || true
+    ln -s "$media" "$real" 2>/dev/null || true
+    chmod 700 "$media" 2>/dev/null || true
+}
+# Reverse of persist_dir: make <real> a real directory again holding the data.
+depersist_dir() {
+    local real="$1" media="$2"
+    [[ -L "$real" ]] || return 0
+    rm -f "$real"
+    mkdir -p "$real"
+    [[ -d "$media" ]] && cp -a "$media/." "$real/" 2>/dev/null || true
+}
+# Tailscale/Headscale persist via a systemd drop-in that points --state at a
+# media file (StateDirectory= still, harmlessly, creates /var/lib/tailscale).
+TS_DROPIN_DIR="/etc/systemd/system/tailscaled.service.d"
+TS_DROPIN="${TS_DROPIN_DIR}/10-fpp-remoteaccess.conf"
+TS_STATE_MEDIA="${IDENTITY_DIR}/tailscale/tailscaled.state"
+ts_persist() {
+    local bin dir="${IDENTITY_DIR}/tailscale"
+    mkdir -p "$dir"; chmod 700 "$IDENTITY_DIR" "$dir" 2>/dev/null || true
+    # First time only: preserve an existing node identity by copying it to media.
+    if [[ ! -s "$TS_STATE_MEDIA" && -s /var/lib/tailscale/tailscaled.state ]]; then
+        cp -a /var/lib/tailscale/tailscaled.state "$TS_STATE_MEDIA" 2>/dev/null || true
+        log "persist[tailscale]: migrated existing node identity onto media"
+    fi
+    bin="$(command -v tailscaled 2>/dev/null)"; [[ -n "$bin" ]] || bin="/usr/sbin/tailscaled"
+    mkdir -p "$TS_DROPIN_DIR"
+    cat > "$TS_DROPIN" <<EOF
+# fpp-RemoteAccess: keep tailscaled's state on the media partition so the node
+# identity survives an FPP OS upgrade (see scripts/ts_ctl.sh).
+[Service]
+ExecStart=
+ExecStart=${bin} --state=${TS_STATE_MEDIA} --socket=/run/tailscale/tailscaled.sock --port=\${PORT} \$FLAGS
+EOF
+    chmod 0644 "$TS_DROPIN" 2>/dev/null || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+}
+ts_depersist() {
+    [[ -f "$TS_DROPIN" ]] || return 0
+    # Copy the identity back to the stock path so the default unit still works.
+    if [[ -s "$TS_STATE_MEDIA" ]]; then
+        mkdir -p /var/lib/tailscale
+        cp -a "$TS_STATE_MEDIA" /var/lib/tailscale/tailscaled.state 2>/dev/null || true
+        chmod 700 /var/lib/tailscale 2>/dev/null || true
+    fi
+    rm -f "$TS_DROPIN"; rmdir "$TS_DROPIN_DIR" 2>/dev/null || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+}
+# Move a backend's state onto media (daemon stopped; the caller restarts it).
+persist_state() {
+    local b="$1" d real media; d="$(backend_daemon "$b")"
+    [[ -n "$d" ]] || return 0
+    systemctl stop "$d" >/dev/null 2>&1 || true
+    mkdir -p "$IDENTITY_DIR"; chmod 700 "$IDENTITY_DIR" 2>/dev/null || true
+    case "$b" in
+        tailscale|headscale) ts_persist ;;
+        *) while IFS='|' read -r real media; do
+               [[ -n "$real" ]] && persist_dir "$real" "$media"
+           done < <(backend_state_map "$b") ;;
+    esac
+}
+# Restore ALL persisted state to the system locations (used on uninstall so the
+# client keeps working once FPP removes the plugin directory).
+depersist_state() {
+    local b d real media had
+    # Tailscale/Headscale drop-in.
+    if [[ -f "$TS_DROPIN" ]]; then
+        systemctl stop tailscaled >/dev/null 2>&1 || true
+        ts_depersist
+        systemctl start tailscaled >/dev/null 2>&1 || true
+        log "depersist[tailscale]: state restored to system location"
+    fi
+    # Symlink-based backends (zerotier, netbird).
+    for b in zerotier netbird; do
+        had=false
+        while IFS='|' read -r real media; do [[ -L "$real" ]] && had=true; done < <(backend_state_map "$b")
+        $had || continue
+        d="$(backend_daemon "$b")"
+        systemctl stop "$d" >/dev/null 2>&1 || true
+        while IFS='|' read -r real media; do
+            [[ -n "$real" ]] && depersist_dir "$real" "$media"
+        done < <(backend_state_map "$b")
+        systemctl start "$d" >/dev/null 2>&1 || true
+        log "depersist[$b]: state restored to system locations"
+    done
+}
+# Wait (up to ~5 min) for network/DNS so a post-upgrade apt reinstall can work.
+wait_online() {
+    local n=0
+    while (( n < 60 )); do
+        getent hosts deb.debian.org >/dev/null 2>&1 && return 0
+        ping -c1 -W2 1.1.1.1 >/dev/null 2>&1 && return 0
+        sleep 5; n=$((n+1))
+    done
+    return 1
+}
 
 arch()        { dpkg --print-architecture 2>/dev/null || uname -m; }
 os_id()       { ( . /etc/os-release 2>/dev/null; printf '%s' "${ID:-}" ); }
@@ -157,10 +327,10 @@ ts_install() {
         fi
         log "install[tailscale]: disabled client log upload (--no-logs-no-support)"
     fi
-    systemctl enable --now tailscaled >/dev/null 2>&1 || true
-    systemctl is-active --quiet tailscaled 2>/dev/null || { systemctl restart tailscaled >/dev/null 2>&1 || true; }
+    persist_state "tailscale"
+    daemon_start "tailscaled"
     systemctl is-active --quiet tailscaled 2>/dev/null \
-        && log "install[tailscale]: tailscaled active ($(tailscale version 2>/dev/null | head -n1))" \
+        && log "install[tailscale]: tailscaled active ($(tailscale version 2>/dev/null | head -n1)); state persisted on media" \
         || log "install[tailscale]: WARNING tailscaled did not become active; reboot or Repair may help"
 }
 
@@ -238,10 +408,10 @@ zt_install() {
     echo "deb [signed-by=${key}] https://download.zerotier.com/debian/${ztcode} ${ztcode} main" > /etc/apt/sources.list.d/zerotier.list
     apt-get update >/dev/null 2>&1 || true
     apt-get install -y zerotier-one >/dev/null 2>&1 || die "apt could not install zerotier-one (ZeroTier may not package your OS release)"
-    systemctl enable --now zerotier-one >/dev/null 2>&1 || true
-    systemctl is-active --quiet zerotier-one 2>/dev/null || { systemctl restart zerotier-one >/dev/null 2>&1 || true; }
+    persist_state "zerotier"
+    daemon_start "zerotier-one"
     systemctl is-active --quiet zerotier-one 2>/dev/null \
-        && log "install[zerotier]: zerotier-one active ($(zerotier-cli -v 2>/dev/null))" \
+        && log "install[zerotier]: zerotier-one active ($(zerotier-cli -v 2>/dev/null)); state persisted on media" \
         || log "install[zerotier]: WARNING zerotier-one did not become active; reboot or Repair may help"
 }
 
@@ -303,11 +473,12 @@ nb_install() {
     echo "deb [signed-by=${key}] https://pkgs.netbird.io/debian stable main" > /etc/apt/sources.list.d/netbird.list
     apt-get update >/dev/null 2>&1 || true
     apt-get install -y netbird >/dev/null 2>&1 || die "apt could not install netbird"
+    persist_state "netbird"
     netbird service install >/dev/null 2>&1 || true
     netbird service start >/dev/null 2>&1 || true
-    systemctl enable --now netbird >/dev/null 2>&1 || true
+    daemon_start "netbird"
     systemctl is-active --quiet netbird 2>/dev/null \
-        && log "install[netbird]: netbird active ($(netbird version 2>/dev/null))" \
+        && log "install[netbird]: netbird active ($(netbird version 2>/dev/null)); state persisted on media" \
         || log "install[netbird]: WARNING netbird service did not become active; reboot or Repair may help"
 }
 
@@ -381,24 +552,63 @@ case "$VERB" in
             "$(json_str "$(platform)")" "$sup" "$inst" "$run" "$(json_str "$ver")"
         ;;
     install)
-        ensure_dirs; do_install; chown_fpp
+        ensure_dirs; do_install
+        printf '%s\n' "$BACKEND" > "$ACTIVATED" 2>/dev/null || true
+        chown_fpp
         printf '{"ok":true,"message":"Client installed.","backend":%s}\n' "$(json_str "$BACKEND")"
         ;;
     repair)
-        ensure_dirs; do_install; chown_fpp
+        ensure_dirs; do_install
+        printf '%s\n' "$BACKEND" > "$ACTIVATED" 2>/dev/null || true
+        chown_fpp
         printf '{"ok":true,"message":"Repair complete. If the player is not connected, click Connect to re-authorize."}\n'
         ;;
     up)
         case "$BACKEND" in tailscale|headscale) ts_up;; zerotier) zt_up;; netbird) nb_up;; esac
+        printf '%s\n' "$BACKEND" > "$ACTIVATED" 2>/dev/null || true
+        chown_fpp
         ;;
     down)
         case "$BACKEND" in tailscale|headscale) ts_down;; zerotier) zt_leave;; netbird) nb_down;; esac
         ;;
     logout)
         case "$BACKEND" in tailscale|headscale) ts_logout;; zerotier) zt_leave;; netbird) nb_down;; esac
+        rm -f "$ACTIVATED" 2>/dev/null || true
         ;;
     status)
         case "$BACKEND" in tailscale|headscale) ts_status;; zerotier) zt_status;; netbird) nb_status;; esac
+        ;;
+    selfheal)
+        # Run at boot by preStart.sh (as root) after an OS upgrade may have wiped
+        # the client. Reinstalls what is missing and brings the daemon back up on
+        # the persisted node identity. Only acts if the user activated a backend.
+        require_root; ensure_dirs
+        if [[ ! -f "$ACTIVATED" ]]; then
+            log "selfheal[$BACKEND]: plugin not activated; nothing to do"
+            printf '{"ok":true,"message":"Nothing to heal."}\n'; exit 0
+        fi
+        heal_daemon="$(backend_daemon "$BACKEND")"
+        if backend_installed "$BACKEND"; then
+            log "selfheal[$BACKEND]: client present; ensuring state persisted and daemon running"
+            persist_state "$BACKEND"
+            daemon_start "$heal_daemon"
+        else
+            log "selfheal[$BACKEND]: client missing (post-OS-upgrade); waiting for network then reinstalling"
+            wait_online || log "selfheal[$BACKEND]: network not ready; attempting reinstall anyway"
+            do_install
+        fi
+        if [[ "$BACKEND" == "zerotier" && -n "$NETWORKID" ]]; then
+            zerotier-cli join "$NETWORKID" >>"$LOG_FILE" 2>&1 || true
+        fi
+        chown_fpp
+        log "selfheal[$BACKEND]: complete"
+        printf '{"ok":true,"message":"Self-heal complete.","backend":%s}\n' "$(json_str "$BACKEND")"
+        ;;
+    depersist)
+        # Restore relocated state to the system locations (used on uninstall).
+        require_root
+        depersist_state
+        printf '{"ok":true,"message":"State restored to system locations."}\n'
         ;;
     *)
         die "unknown verb: ${VERB:-<none>}"

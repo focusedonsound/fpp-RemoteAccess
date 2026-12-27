@@ -65,6 +65,24 @@ fi
 
 chmod +x "$SELF"/scripts/*.sh 2>/dev/null || true
 
+# If a VPN client is already present (e.g. upgrading an existing, connected
+# install) but there's no activation marker yet, seed it so the boot self-heal
+# protects this node across future OS upgrades. Parsed without jq (not present
+# until the control script installs it).
+if [[ ! -f "${STATE_DIR}/activated" ]]; then
+    be="$(sed -n 's/.*"backend"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$CFG_FILE" 2>/dev/null | head -n1)"
+    [[ -n "$be" ]] || be="tailscale"
+    case "$be" in
+        zerotier) client_bin="zerotier-cli" ;;
+        netbird)  client_bin="netbird" ;;
+        *)        client_bin="tailscale" ;;
+    esac
+    if command -v "$client_bin" >/dev/null 2>&1; then
+        printf '%s\n' "$be" > "${STATE_DIR}/activated" 2>/dev/null || true
+        log "Detected existing ${be} client; marked active for boot self-heal"
+    fi
+fi
+
 # Deploy the privileged control script to a ROOT-OWNED location. The web user
 # can write the plugin dir, so we never let sudo run it from there - we copy it
 # here (root:root 0755) and allowlist only this path in sudoers.
@@ -103,9 +121,14 @@ if [[ -e "$OLD_SBIN_CTL" || -e "$OLD_SUDOERS_FILE" ]]; then
         && log "Removed old fpp-Tailscale control script + sudoers rule" || true
 fi
 
-# The web UI (PHP) and the detached login run as fpp; hand data/state to fpp.
+# The web UI (PHP) and the detached login run as fpp; hand data/state to fpp -
+# EXCEPT the identity dir, which holds node private keys and must stay root-only.
 if id fpp >/dev/null 2>&1; then
     chown -R fpp:fpp "$CFG_DIR" "$STATE_DIR" 2>/dev/null || true
+    if [[ -d "${STATE_DIR}/identity" ]]; then
+        chown -R root:root "${STATE_DIR}/identity" 2>/dev/null || true
+        chmod -R go-rwx    "${STATE_DIR}/identity" 2>/dev/null || true
+    fi
 fi
 
 log "${REPO} installed. Open the 'Remote Access' page under the Status menu to connect this player."
