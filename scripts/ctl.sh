@@ -33,9 +33,12 @@ require_managed() {
 require_no_job() { job_running job && fail "An install is still running. Try again when it has finished."; }
 
 # --- status -----------------------------------------------------------------
+lists_locked() { [[ "$(tail -n3 "${RUN_DIR}/apt.log" 2>/dev/null)" == *"Could not get lock /var/lib/apt/lists"* ]]; }
+
 # How far an install is, from apt's own output.
 install_step() {
-    case "$(grep -oE '^(Hit|Get|Unpacking|Setting up|Processing)' "${RUN_DIR}/apt.log" 2>/dev/null | tail -n1)" in
+    case "$(grep -oE '^(Hit|Get|Ign|Err|Unpacking|Setting up|Processing|E: Could not get lock)' "${RUN_DIR}/apt.log" 2>/dev/null | tail -n1)" in
+        E:*) echo "Waiting for another install to finish" ;;
         Unpacking) echo "Unpacking" ;;
         "Setting up"|Processing) echo "Finishing" ;;
         *) echo "Downloading" ;;
@@ -65,13 +68,27 @@ cmd_status() {
 
 # --- install ----------------------------------------------------------------
 apt_error() {
-    if grep -qiE 'not valid yet|certificate' "${RUN_DIR}/apt.log"; then
+    if lists_locked; then
+        echo "Another install is still running on this player. Try again when it has finished."
+    elif grep -qiE 'not valid yet|certificate' "${RUN_DIR}/apt.log"; then
         echo "The download was refused. Check this player's date and time, then try again."
     elif grep -qiE 'could not resolve|temporary failure|connection (failed|timed out)|network is unreachable' "${RUN_DIR}/apt.log"; then
         echo "Couldn't reach $1. Check this player's internet connection."
     else
         echo "$(grep '^E:' "${RUN_DIR}/apt.log" | tail -n1)"
     fi
+}
+
+# apt's lock timeout doesn't cover its package lists, so while something else (FPP installing
+# a plugin's packages, say) is refreshing them, "update" fails at once. Wait up to 10 minutes.
+refresh_lists() {
+    local end=$((SECONDS + 600))
+    until "${APT[@]}" update >> "${RUN_DIR}/apt.log" 2>&1; do
+        # Any other problem may be with a source that isn't ours; the install will tell.
+        lists_locked || return 0
+        [ "$SECONDS" -lt "$end" ] || return 1
+        sleep 5
+    done
 }
 
 install_client() {
@@ -90,8 +107,8 @@ install_client() {
     write_source "$b"
     # Masked, a new client can't start (and contact its maker) before Connect.
     [ -n "$fresh" ] && systemctl mask "$svc" >/dev/null 2>&1
-    "${APT[@]}" update > "${RUN_DIR}/apt.log" 2>&1
-    "${APT[@]}" install -y --no-install-recommends ${fresh:---reinstall} "$(package "$b")" >> "${RUN_DIR}/apt.log" 2>&1
+    refresh_lists &&
+        "${APT[@]}" install -y --no-install-recommends ${fresh:---reinstall} "$(package "$b")" >> "${RUN_DIR}/apt.log" 2>&1
     ok=$?
     [ -n "$fresh" ] && systemctl unmask "$svc" >/dev/null 2>&1
 

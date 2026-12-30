@@ -26,6 +26,8 @@ BACKENDS="tailscale zerotier"
 # A clean-up on a player that has no internet mustn't wait for apt's defaults.
 APT=(apt-get -o DPkg::Lock::Timeout=120 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
 export DEBIAN_FRONTEND=noninteractive
+# The scripts read apt's messages, so they must be in English.
+export LC_ALL=C.UTF-8
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$PLUGIN_LOG"; }
 
