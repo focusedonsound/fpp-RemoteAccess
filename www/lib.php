@@ -83,7 +83,10 @@ function fppRemoteAccess_tailscale($s, $raw)
     $state = isset($raw['BackendState']) ? $raw['BackendState'] : '';
     $link = isset($raw['AuthURL']) ? $raw['AuthURL'] : '';
     if ($state == 'Running') {
-        $s['state'] = !empty($self['Online']) ? 'connected' : 'offline';
+        // "Online" stays true for minutes after the internet is gone. Health has it sooner.
+        $health = implode(' ', isset($raw['Health']) ? (array) $raw['Health'] : array());
+        $lost = preg_match('/could not connect|not connected|unable to connect|internet connection/i', $health);
+        $s['state'] = (!empty($self['Online']) && !$lost) ? 'connected' : 'offline';
         $s['address'] = fppRemoteAccess_ipv4(isset($self['TailscaleIPs']) ? $self['TailscaleIPs'] : null);
         $s['name'] = rtrim(isset($self['DNSName']) ? $self['DNSName'] : '', '.');
         foreach (isset($raw['Peer']) ? (array) $raw['Peer'] : array() as $p) {
@@ -99,6 +102,9 @@ function fppRemoteAccess_tailscale($s, $raw)
         $s['link'] = $link;
     } elseif ($state == 'NeedsMachineAuth') {
         $s['state'] = 'approve';
+    } elseif ($s['active'] == 'tailscale' && $s['busy'] == '' && in_array($state, array('NoState', 'Starting'), true)) {
+        // Started without internet: it's still set up, and connects by itself later.
+        $s['state'] = 'offline';
     } elseif ($state == 'Starting') {
         $s['state'] = 'connecting';
     } elseif ($state == 'NeedsLogin' && $s['active'] == 'tailscale' && $s['busy'] == '') {
