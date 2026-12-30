@@ -14,7 +14,10 @@ $raConfig = array(
   <div class="d-flex flex-wrap align-items-start gap-2 mb-3">
     <p class="mb-0 flex-fill">Reach this player from anywhere over your own private network. Anyone on that network can
       open this player's web pages, which have no password unless you set one in FPP's settings.</p>
-    <button type="button" class="buttons" id="raGuide">Setup guide</button>
+    <div>
+      <button type="button" class="buttons" id="raGuide">Setup guide</button>
+      <div class="form-text">Version <?= htmlspecialchars(fppRemoteAccess_version()) ?></div>
+    </div>
   </div>
 
   <div class="border rounded p-3 mb-3">

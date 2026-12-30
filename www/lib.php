@@ -10,6 +10,14 @@ function fppRemoteAccess_setting($name, $default = '')
     return ($v === false || $v === '') ? $default : $v;
 }
 
+// "0.7.1 (cbdb64e)": the release in VERSION, and the exact commit that's installed.
+function fppRemoteAccess_version()
+{
+    $dir = dirname(__DIR__);
+    $commit = trim((string) shell_exec('git -C ' . escapeshellarg($dir) . ' rev-parse --short HEAD 2>/dev/null'));
+    return trim((string) @file_get_contents($dir . '/VERSION')) . ($commit != '' ? " ($commit)" : '');
+}
+
 // Runs scripts/ctl.sh, which checks every argument. Returns [exit code, output].
 function fppRemoteAccess_ctl($args, $stdin = '')
 {
