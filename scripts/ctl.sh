@@ -33,6 +33,15 @@ require_managed() {
 require_no_job() { job_running job && fail "An install is still running. Try again when it has finished."; }
 
 # --- status -----------------------------------------------------------------
+# How far an install is, from apt's own output.
+install_step() {
+    case "$(grep -oE '^(Hit|Get|Unpacking|Setting up|Processing)' "${RUN_DIR}/apt.log" 2>/dev/null | tail -n1)" in
+        Unpacking) echo "Unpacking" ;;
+        "Setting up"|Processing) echo "Finishing" ;;
+        *) echo "Downloading" ;;
+    esac
+}
+
 # name=value lines, an empty line, then the client's own JSON.
 cmd_status() {
     local b="$1"
@@ -40,7 +49,7 @@ cmd_status() {
     managed "$b" && echo managed=1
     [ -d "${DATA_DIR}/identity/$b" ] && echo kept=1
     echo "active=$(active_backend)"
-    job_running job && echo job=1
+    job_running job && { echo job=1; echo "step=$(install_step)"; }
     job_running login && echo login=1
     echo "error=$(cat "$ERROR_FILE" 2>/dev/null)"
     echo
@@ -77,6 +86,7 @@ install_client() {
         return 1
     fi
 
+    rm -f "${RUN_DIR}/apt.log"
     write_source "$b"
     # Masked, a new client can't start (and contact its maker) before Connect.
     [ -n "$fresh" ] && systemctl mask "$svc" >/dev/null 2>&1

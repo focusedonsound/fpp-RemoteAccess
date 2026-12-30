@@ -40,8 +40,10 @@ $raConfig = array(
     <button type="button" class="buttons btn-success" data-action="install">Install</button>
   </div>
 
-  <div id="raBusy" class="ra-card border rounded p-3 mb-3 d-none">
-    <span class="spinner-border spinner-border-sm" aria-hidden="true"></span> <span id="raBusyText"></span>
+  <div id="raBusy" class="ra-card border rounded p-3 mb-3">
+    <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+    <strong id="raBusyText" role="status">Checking...</strong> <span id="raBusyTime"></span>
+    <p id="raBusyNote" class="mb-0 mt-2"></p>
   </div>
 
   <div id="raConnect" class="ra-card border rounded p-3 mb-3 d-none">
@@ -114,6 +116,8 @@ $raConfig = array(
   let timer = null;
   let acting = false;
   let shownLink = '';
+  let busyKind = '';     // what the timer is counting
+  let busySince = 0;
 
   async function request(action, fields) {
     const post = fields !== undefined;
@@ -156,6 +160,21 @@ $raConfig = array(
     toast(ok ? 'Copied' : 'Your browser blocked copying. Select the text instead.', ok);
   }
 
+  function showBusy(kind, text, note) {
+    if (kind != busyKind) {
+      busyKind = kind;
+      busySince = Date.now();
+    }
+    $id('raBusyText').textContent = text;
+    $id('raBusyNote').textContent = note || '';
+    tick();
+  }
+  function tick() {
+    const s = Math.floor((Date.now() - busySince) / 1000);
+    $id('raBusyTime').textContent = busyKind && s > 1 ? Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') : '';
+  }
+  setInterval(tick, 1000);
+
   function render(s) {
     const text = JSON.stringify(s);
     if (text === last) return;
@@ -176,8 +195,11 @@ $raConfig = array(
 
     show($id('raForeign'), s.foreign);
     show($id('raInstall'), !s.installed && !installing);
-    show($id('raBusy'), installing || (own && s.state == 'connecting' && s.busy == 'login'));
-    $id('raBusyText').textContent = installing ? 'Installing ' + label + '. This can take a few minutes on a small board.' : 'Connecting...';
+    const connecting = own && s.state == 'connecting' && s.busy == 'login';
+    show($id('raBusy'), installing || connecting);
+    if (installing) showBusy('install', 'Installing ' + label + ': ' + s.step.toLowerCase() + '...', 'This can take several minutes on a small board. You can leave this page; it keeps going.');
+    else if (connecting) showBusy('connect', 'Connecting to ' + label + '...', s.signedIn || backend == 'zerotier' ? '' : 'Getting your sign-in link. This can take up to a minute on a small board.');
+    else busyKind = '';
     show($id('raConnect'), own && !installing && ['off', 'signin'].includes(s.state));
     $id('raConnectTitle').textContent = s.state == 'signin' ? 'Tailscale needs you to sign this player in again' : 'Connect this player to ' + label;
     show($id('raForget'), s.signedIn);
@@ -249,6 +271,14 @@ $raConfig = array(
     }
     const buttons = document.querySelectorAll('#ra [data-action]');
     acting = true;
+    document.querySelectorAll('#ra .ra-card').forEach((e) => show(e, e.id == 'raBusy'));
+    show($id('raError'), false);
+    showBusy(action, {
+      install: 'Installing ' + labels[backend] + '...',
+      connect: 'Connecting to ' + labels[backend] + '...',
+      disconnect: 'Disconnecting...',
+      forget: 'Signing out...'
+    }[action]);
     buttons.forEach((b) => { b.disabled = true; });
     try {
       const r = await request(action, fields);
@@ -276,6 +306,8 @@ $raConfig = array(
   $id('raBackend').addEventListener('change', (e) => {
     backend = e.target.value;
     last = null;
+    document.querySelectorAll('#ra .ra-card').forEach((c) => show(c, c.id == 'raBusy'));
+    showBusy('check', 'Checking...');
     refresh();
   });
 

@@ -32,6 +32,7 @@ function fppRemoteAccess_ctl($args, $stdin = '')
  *   signedIn            a sign-in is kept, so Connect needs no new approval
  *   active              the network this player is set to use, or ''
  *   busy                '', 'install' or 'login'
+ *   step                what an install is doing now
  *   state               off | connecting | link | approve | signin | offline | connected
  *   error, link, address, name, nodeId, peers[{name, address, os, online}]
  */
@@ -55,6 +56,7 @@ function fppRemoteAccess_status($backend)
         'signedIn' => isset($f['kept']),
         'active' => isset($f['active']) ? $f['active'] : '',
         'busy' => isset($f['job']) ? 'install' : (isset($f['login']) ? 'login' : ''),
+        'step' => isset($f['step']) ? $f['step'] : '',
         'error' => isset($f['error']) ? $f['error'] : '',
         'state' => 'off', 'link' => '', 'address' => '', 'name' => '', 'nodeId' => '', 'peers' => array()
     );
