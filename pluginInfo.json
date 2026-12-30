@@ -2,7 +2,7 @@
   "repoName": "fpp-RemoteAccess",
   "name": "Remote Access",
   "author": "Nick Scilingo",
-  "description": "Reach your show player from anywhere - no port forwarding, no static IP, no router changes - by joining it to your own private mesh network from the FPP web UI. Works with Tailscale, Headscale, ZeroTier or NetBird; pick your network, click Install, then Connect (a login link plus a scannable QR code appear right on the page; ZeroTier joins by Network ID). From then on the player stays reachable at a stable address from any of your signed-in devices, even behind CGNAT or a landlord's router. This plugin installs and manages the official client for your chosen network and shows live status - your address, this node's name, and your other devices; it never opens an inbound port on your player. Any auth/setup key you enter is used once to enroll the player and is never stored. Community integration, not affiliated with, sponsored by, or endorsed by Tailscale Inc., ZeroTier Inc., or NetBird; their names are trademarks of their owners. You bring your own account or self-hosted server - the plugin joins your existing network, it does not create an account for you.",
+  "description": "Reach this player from anywhere by joining it to your own private Tailscale or ZeroTier network. Works without port forwarding, including on mobile and shared connections. You choose the network and click Install and Connect; nothing connects before that. Anyone on that network can then open this player's web pages, which have no password unless you set one in FPP. Sign-in and connections go through Tailscale's servers (tailscale.com) or ZeroTier's (zerotier.com). The client is installed from its maker's own package source: pkgs.tailscale.com (package tailscale) or download.zerotier.com (package zerotier-one). You need your own account. Not affiliated with Tailscale Inc. or ZeroTier, Inc.",
   "homeURL": "https://github.com/focusedonsound/fpp-RemoteAccess",
   "srcURL": "https://github.com/focusedonsound/fpp-RemoteAccess.git",
   "bugURL": "https://github.com/focusedonsound/fpp-RemoteAccess/issues",
@@ -10,59 +10,104 @@
   "allowUpdates": 1,
   "releaseNotesStyle": "gitRelease",
   "minMemoryMB": 256,
-  "minCpuCores": 1,
   "privacy": {
-    "summary": "Reach this player over your own private mesh (Tailscale, Headscale, ZeroTier or NetBird). No inbound port is opened; any enroll key is used once and not stored.",
+    "summary": "Joins this player to your own Tailscale or ZeroTier network, so your devices can reach it from anywhere. Nothing connects until you click Connect.",
     "sends": [
       {
-        "to": "Your chosen network's control plane: Tailscale's servers (default), or a server you run yourself (Headscale, ZeroTier or NetBird).",
-        "what": "Node keys, endpoints, OS/version, account authorization. Device traffic is end-to-end encrypted.",
-        "why": "to authenticate the player to your network and route encrypted connections between your own devices",
-        "alwaysOn": true
+        "to": "controlplane.tailscale.com, login.tailscale.com",
+        "what": "this player's name, network addresses, public keys, hardware model, and OS and software versions",
+        "why": "to sign this player in to your Tailscale network",
+        "alwaysOn": false
       },
       {
-        "to": "Package servers for the client you choose, during install only: pkgs.tailscale.com, download.zerotier.com, pkgs.netbird.io, raw.githubusercontent.com.",
-        "what": "Standard package-manager and GPG-key requests; no personal data.",
-        "why": "to download and install the official VPN client you selected",
+        "to": "Tailscale's relay servers (derp*.tailscale.com)",
+        "what": "encrypted network traffic",
+        "why": "to reach your devices when a direct connection isn't possible",
+        "alwaysOn": false
+      },
+      {
+        "to": "ZeroTier's servers (zerotier.com) and your network's controller",
+        "what": "this player's node ID, public key, network addresses and encrypted traffic",
+        "why": "to join your ZeroTier network and find your devices",
+        "alwaysOn": false
+      },
+      {
+        "to": "your other devices on the same network",
+        "what": "encrypted network traffic",
+        "why": "so they can open this player's web pages",
+        "alwaysOn": false
+      },
+      {
+        "to": "pkgs.tailscale.com",
+        "what": "package download requests",
+        "why": "to install Tailscale, and reinstall it after an FPP OS upgrade",
+        "alwaysOn": false
+      },
+      {
+        "to": "download.zerotier.com",
+        "what": "package download requests",
+        "why": "to install ZeroTier, and reinstall it after an FPP OS upgrade",
         "alwaysOn": false
       }
     ],
     "collects": [
       {
-        "what": "A small plugin config (node hostname and UI prefs). The Tailscale enrollment secret is NOT stored.",
+        "what": "this player's Tailscale or ZeroTier sign-in, including its private key",
         "about": "operator",
         "keptDays": null,
         "canDelete": true,
-        "where": "plugindata/fpp-RemoteAccess/remoteaccess.json (mode 600)"
+        "where": "/var/lib/tailscale or /var/lib/zerotier-one, with a copy in plugindata/fpp-RemoteAccess/ (mode 0600)"
       },
       {
-        "what": "The chosen client's own node state (node key, network identity).",
+        "what": "a log of installs, connections and errors",
         "about": "operator",
         "keptDays": null,
-        "canDelete": true,
-        "where": "relocated onto the media partition at plugins/fpp-RemoteAccess/state/identity/ (root-only, mode 700) so it survives an FPP OS upgrade - Tailscale/Headscale via a systemd drop-in that sets tailscaled --state to a media file, ZeroTier/NetBird via a symlink of their /var/lib state dir. Restored to the system location on uninstall. Not included in FPP's (small, shareable) config backup."
+        "canDelete": false,
+        "where": "logs/plugin-fpp-RemoteAccess.log"
       }
     ],
     "sensors": [],
     "remoteAccess": "tunnel",
     "systemChanges": [
-      { "kind": "package-source", "what": "Adds the official apt repo for your chosen network (Tailscale/Headscale, ZeroTier or NetBird) and installs its client for this device's architecture." },
-      { "kind": "service", "what": "Runs the chosen client daemon (tailscaled, zerotier-one or netbird), keeping the player connected across reboots until you disconnect." },
-      { "kind": "privilege", "what": "Adds a scoped /etc/sudoers.d rule letting the fpp user run only this plugin's root control script; removed on uninstall." },
-      { "kind": "service", "what": "Repoints the client daemon's state onto the media partition so it survives an FPP OS upgrade; reverted on uninstall." }
+      {
+        "kind": "package-source",
+        "what": "adds pkgs.tailscale.com or download.zerotier.com, pinned so it can only supply the package tailscale or zerotier-one"
+      },
+      {
+        "kind": "service",
+        "what": "once connected, runs tailscaled or zerotier-one from every boot, also while FPP is stopped, until you disconnect"
+      },
+      {
+        "kind": "tunnel",
+        "what": "joins this player to your Tailscale or ZeroTier network, so devices on it can reach this player and FPP's web pages"
+      },
+      {
+        "kind": "network",
+        "what": "adds a network interface and firewall rules, and listens on a UDP port (41641 or 9993) for the encrypted connection"
+      }
     ],
     "closedCode": false,
-    "other": "This plugin is a management wrapper around the official client for whichever network you choose: Tailscale (https://tailscale.com), Headscale (https://headscale.net, a self-hosted Tailscale control server you point the Tailscale client at), ZeroTier (https://zerotier.com) or NetBird (https://netbird.io). You choose the network and its control plane: Tailscale's hosted servers by default, or a server you run yourself - in which case node authentication and coordination go to YOUR server instead of a hosted one. In every case the chosen network's own open-source client does all VPN functionality, key management, NAT traversal, and data handling; this plugin does not proxy, inspect, or store your network traffic. remoteAccess is reported as 'tunnel' because the plugin's purpose is to make the player reachable over your private mesh - but only to devices you have authorized on your own account/server, and never via an inbound port on the player (connections are outbound/coordinated). To the Tailscale servers the client sends this node's public keys, endpoints, OS/version and your account authorization; traffic between your own devices is end-to-end encrypted (WireGuard). For the Tailscale/Headscale backends the plugin configures tailscaled with --no-logs-no-support, which disables uploading the client's logs. Any enrollment secret (interactive login URL, pre-auth key, or NetBird setup key) is used a single time to authorize the node and is not written to disk by the plugin; what keeps the player connected afterward is the node identity the client stores in its own state dir (e.g. /var/lib/tailscale, /var/lib/zerotier-one, or /etc/netbird). The privilege change is a single /etc/sudoers.d/fpp-remoteaccess rule allowing the unprivileged fpp web user to run ONLY one root-owned control script (/usr/local/sbin/fpp-remoteaccess-ctl), which re-validates every action; fpp_uninstall.sh removes both that rule and the script. An FPP 'Upgrade OS' re-images the OS partition, wiping the installed client package, this plugin's root control script and sudoers rule, and the client's node identity under /var/lib. To keep the player reachable across these (frequent) upgrades the plugin relocates the node identity onto the media partition - which the OS upgrade preserves - and FPP runs the plugin's scripts/preStart.sh as root on every boot: when it detects the client was wiped it re-installs the package and control script and restarts the daemon on the preserved identity, so the player rejoins your network automatically with NO re-authorization and no manual step. The node private key is stored in a root-only directory and is NOT part of FPP's configuration backup. A full re-image (for example 32-bit to 64-bit, or a fresh SD flash) that also wipes the media partition is the one case that needs a single re-authorization; a one-click Repair/Reconnect is also available for manual recovery. Node keys or authorizations may expire per your network's settings (Tailscale default 180 days), after which a one-click re-auth is needed; always-on show operators may disable key expiry (Tailscale/Headscale) or authorize the node permanently (ZeroTier) in their admin console. Uninstalling the plugin leaves plugindata/fpp-RemoteAccess/ in place; it does not automatically remove the client package or log the node out, so you remain in control of the node from your network's admin console."
+    "other": "Nothing is installed or connected until you click Install and then Connect. The client may ask your router to open a UDP port for it (UPnP or NAT-PMP) so that devices can connect directly; only encrypted traffic from devices on your network is accepted there. Tailscale's diagnostic log upload is turned off, and the player's DNS settings aren't changed. A Tailscale auth key, if you use one, is held in memory in a file only root can read, and deleted after use. An FPP OS upgrade removes the client. If this player was connected, the plugin reinstalls it at the next start and reconnects with the kept sign-in. FPP's settings backup doesn't include the sign-in, but a File Copy backup of plugindata does. The page's buttons install, connect, disconnect and sign out, and like the rest of FPP they need no password unless you set one. Uninstalling signs this player out and removes the client, its package source, signing key and settings. A Tailscale or ZeroTier that was on this player before the plugin is never changed."
   },
   "versions": [
     {
-      "minFPPVersion": "9.0",
-      "maxFPPVersion": "10.0",
+      "minFPPVersion": "10.6",
+      "maxFPPVersion": "0",
       "branch": "master",
       "sha": "",
-      "platforms": [ "Raspberry Pi", "BeagleBone Black", "BeagleBone 64", "Armbian", "Debian", "Ubuntu" ],
+      "platforms": [
+        "Raspberry Pi",
+        "BeagleBone Black",
+        "BeagleBone 64",
+        "Armbian",
+        "Debian",
+        "Ubuntu"
+      ],
       "dependencies": {
-        "packages": ["curl", "jq", "qrencode"]
+        "packages": [
+          "iptables",
+          "qrencode"
+        ]
       }
     }
   ]

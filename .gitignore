@@ -1,6 +1,4 @@
-# Plugin runtime state (never committed)
-state/
-*.pid
+# Logs
 *.log
 
 # Editor / OS cruft
