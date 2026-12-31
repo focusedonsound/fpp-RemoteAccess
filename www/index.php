@@ -203,7 +203,7 @@ $raConfig = array(
     $id('raSource').textContent = sources[backend];
     $id('raBackend').value = backend;
     $id('raBackend').disabled = s.active != '' || s.busy != '';
-    show($id('raLocked'), s.active != '');
+    show($id('raLocked'), s.active != '' && s.busy == '');
     $id('raError').textContent = s.error;
     show($id('raError'), s.error != '');
 

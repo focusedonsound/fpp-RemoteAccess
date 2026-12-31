@@ -361,6 +361,8 @@ cmd_restore() {
     if [ ! -f "$MACHINE" ] && read -r b _ 2>/dev/null < "$ACTIVE"; then
         case "$b" in tailscale|zerotier) ready "$b" && this_machine > "$MACHINE" ;; esac
     fi
+    # An uninstall left Tailscale for something else that uses it, still connected.
+    [ -f "$ACTIVE" ] || { ready tailscale && running tailscale && [ "$(ts_state)" = Running ] && set_active tailscale; }
     b="$(active_backend)"
     [ -n "$b" ] || return 0
     if needs_install "$b"; then run_unit job do-restore; else refresh_identity "$b"; fi
