@@ -40,13 +40,21 @@ $raConfig = array(
   <div id="raInstall" class="ra-card border rounded p-3 mb-3 d-none">
     <strong><span class="ra-label"></span> isn't installed yet</strong>
     <p class="mt-2">Install downloads it from <span id="raSource"></span>. Nothing connects until you click Connect.</p>
-    <button type="button" class="buttons btn-success" data-action="install">Install</button>
+    <div class="d-flex flex-wrap gap-2">
+      <button type="button" class="buttons btn-success" data-action="install">Install</button>
+      <button type="button" class="buttons ra-active" data-action="disconnect">Disconnect</button>
+      <button type="button" class="buttons btn-danger ra-signed" data-action="forget">Sign out</button>
+    </div>
   </div>
 
   <div id="raBusy" class="ra-card border rounded p-3 mb-3">
     <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
     <strong id="raBusyText" role="status">Checking...</strong> <span id="raBusyTime"></span>
     <p id="raBusyNote" class="mb-0 mt-2"></p>
+    <div class="d-flex flex-wrap gap-2 mt-3">
+      <button type="button" id="raRetry" class="buttons btn-success d-none" data-action="install">Try again now</button>
+      <button type="button" id="raCancel" class="buttons d-none" data-action="disconnect">Cancel</button>
+    </div>
   </div>
 
   <div id="raConnect" class="ra-card border rounded p-3 mb-3 d-none">
@@ -69,7 +77,8 @@ $raConfig = array(
     <div class="d-flex flex-wrap gap-2 mt-3">
       <button type="button" class="buttons btn-success" data-action="connect">Connect</button>
       <button type="button" class="buttons" data-action="install">Repair</button>
-      <button type="button" id="raForget" class="buttons btn-danger" data-action="forget">Sign out</button>
+      <button type="button" class="buttons ra-active" data-action="disconnect">Disconnect</button>
+      <button type="button" class="buttons btn-danger ra-signed" data-action="forget">Sign out</button>
     </div>
   </div>
 
@@ -88,6 +97,8 @@ $raConfig = array(
     <strong id="raOnTitle"></strong>
     <p id="raOnText" class="mt-2"></p>
     <dl id="raFacts" class="mb-2"></dl>
+    <p class="form-text">Using this page over the VPN? Don't use Reinstall or Reinstall All in the Plugin Manager until
+      you're on your home network. They turn the VPN off partway, and the plugin may not be put back. Updates are fine.</p>
     <div class="d-flex flex-wrap gap-2">
       <button type="button" class="buttons" data-action="disconnect">Disconnect</button>
       <button type="button" class="buttons" data-action="install">Repair</button>
@@ -200,12 +211,16 @@ $raConfig = array(
     show($id('raInstall'), !s.installed && !installing);
     const connecting = own && s.state == 'connecting' && s.busy == 'login';
     show($id('raBusy'), installing || connecting);
-    if (installing) showBusy('install', 'Installing ' + label + ': ' + s.step.toLowerCase() + '...', 'This can take several minutes on a small board. You can leave this page; it keeps going.');
-    else if (connecting) showBusy('connect', 'Connecting to ' + label + '...', s.signedIn || backend == 'zerotier' ? '' : 'Getting your sign-in link. This can take up to a minute on a small board.');
+    show($id('raRetry'), installing && s.waiting == 'retry');
+    show($id('raCancel'), connecting || (installing && s.waiting != ''));
+    if (installing && s.waiting == 'retry') showBusy('retry', 'Waiting to install ' + label + ' again', 'The last try didn\'t work. The next one is in about ' + s.retryIn + (s.retryIn == 1 ? ' minute' : ' minutes') + ', and at every FPP start.');
+    else if (installing) showBusy('install', 'Installing ' + label + ': ' + s.step.toLowerCase() + '...', 'This can take several minutes on a small board. You can leave this page; it keeps going.');
+    else if (connecting) showBusy('connect', 'Connecting to ' + label + '...', s.signedIn || backend == 'zerotier' ? '' : 'Waiting for your sign-in link from Tailscale. This can take up to a minute on a small board. If it takes longer, check this player\'s internet connection.');
     else busyKind = '';
     show($id('raConnect'), own && !installing && ['off', 'signin'].includes(s.state));
     $id('raConnectTitle').textContent = s.state == 'signin' ? 'Tailscale needs you to sign this player in again' : 'Connect this player to ' + label;
-    show($id('raForget'), s.signedIn);
+    document.querySelectorAll('#ra .ra-active').forEach((e) => show(e, s.active == backend));
+    document.querySelectorAll('#ra .ra-signed').forEach((e) => show(e, s.signedIn));
     show($id('raLink'), own && !installing && s.state == 'link');
     if (s.link != shownLink) {
       shownLink = s.link;
@@ -276,6 +291,8 @@ $raConfig = array(
     acting = true;
     document.querySelectorAll('#ra .ra-card').forEach((e) => show(e, e.id == 'raBusy'));
     show($id('raError'), false);
+    show($id('raRetry'), false);
+    show($id('raCancel'), false);
     showBusy(action, {
       install: 'Installing ' + labels[backend] + '...',
       connect: 'Connecting to ' + labels[backend] + '...',
@@ -302,14 +319,17 @@ $raConfig = array(
   };
   document.querySelectorAll('#ra [data-action]').forEach((b) => b.addEventListener('click', () => {
     const action = b.dataset.action;
-    if (!warnings[action] || b.closest('#raLink')) act(action);
-    else DisplayConfirmationDialog('raConfirm', b.textContent + '?', warnings[action], () => act(action), action == 'forget' ? 'btn-danger' : '');
+    // Nothing is connected yet in these, so there's nothing to warn about.
+    if (!warnings[action] || b.closest('#raLink, #raBusy')) act(action);
+    else DisplayConfirmationDialog('raConfirm', b.textContent + '?', warnings[action] + ' Anything else on this player that uses ' + labels[backend] + ' stops working too.', () => act(action), action == 'forget' ? 'btn-danger' : '');
   }));
 
   $id('raBackend').addEventListener('change', (e) => {
     backend = e.target.value;
     last = null;
     document.querySelectorAll('#ra .ra-card').forEach((c) => show(c, c.id == 'raBusy'));
+    show($id('raRetry'), false);
+    show($id('raCancel'), false);
     showBusy('check', 'Checking...');
     refresh();
   });

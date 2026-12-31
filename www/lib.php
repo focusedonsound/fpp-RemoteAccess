@@ -41,6 +41,8 @@ function fppRemoteAccess_ctl($args, $stdin = '')
  *   active              the network this player is set to use, or ''
  *   busy                '', 'install' or 'login'
  *   step                what an install is doing now
+ *   waiting             '' or why it isn't doing anything: 'lock' (another install) or 'retry'
+ *   retryIn             minutes until it tries again
  *   state               off | connecting | link | approve | signin | offline | connected
  *   error, link, address, name, nodeId, peers[{name, address, os, online}]
  */
@@ -57,6 +59,7 @@ function fppRemoteAccess_status($backend)
     }
     $raw = json_decode(isset($parts[1]) ? $parts[1] : '', true);
     $raw = is_array($raw) ? $raw : array();
+    $waiting = explode(' ', isset($f['waiting']) ? $f['waiting'] : '');
     $s = array(
         'backend' => $backend,
         'installed' => isset($f['installed']),
@@ -65,6 +68,8 @@ function fppRemoteAccess_status($backend)
         'active' => isset($f['active']) ? $f['active'] : '',
         'busy' => isset($f['job']) ? 'install' : (isset($f['login']) ? 'login' : ''),
         'step' => isset($f['step']) ? $f['step'] : '',
+        'waiting' => $waiting[0],
+        'retryIn' => isset($waiting[1]) ? max(1, (int) ceil(((int) $waiting[1] - time()) / 60)) : 0,
         'error' => isset($f['error']) ? $f['error'] : '',
         'state' => 'off', 'link' => '', 'address' => '', 'name' => '', 'nodeId' => '', 'peers' => array()
     );

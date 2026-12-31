@@ -1,6 +1,6 @@
 #!/bin/bash
 # Does the work behind the plugin's page. The page runs it with sudo; preStart.sh
-# and fpp_install.sh run "heal". Every argument is checked here.
+# runs "heal" and fpp_install.sh "restore". Every argument is checked here.
 #
 #   status <backend>                       state of a client, for the page
 #   install <backend>                      install, or repair, the client
@@ -8,7 +8,8 @@
 #   connect zerotier <network id>
 #   disconnect <backend>                   stop, but keep the sign-in
 #   forget <backend>                       sign out, and delete the sign-in
-#   heal                                   put back what an FPP OS upgrade removed
+#   heal                                   put back what an FPP OS upgrade removed, and reconnect
+#   restore                                put it back, without connecting
 #
 # Anything slow runs as a systemd unit (run_unit), so neither the page nor fppd
 # waits for it, and it isn't stopped along with either of them.
@@ -29,8 +30,18 @@ job_running() { systemctl is-active --quiet "${REPO}-$1.service"; }
 require_managed() {
     installed "$1" || fail "$(label "$1") isn't installed yet."
     managed "$1" || fail "$(label "$1") was already on this player, so this plugin leaves it alone."
+    unfinished "$1" && fail "Installing $(label "$1") didn't finish. Click Install."
+    return 0
 }
-require_no_job() { job_running job && fail "An install is still running. Try again when it has finished."; }
+require_no_job() { job_running job && fail "An install is still running. Try again when it has finished."; return 0; }
+
+# Stops a job that's only waiting. Returns 1 if it's running apt.
+stop_waiting_job() {
+    lock_apt -w 2 || { unlock_apt; return 1; }
+    systemctl stop "${REPO}-job.service" 2>/dev/null
+    rm -f "$WAITING"
+    unlock_apt
+}
 
 # --- status -----------------------------------------------------------------
 lists_locked() { [[ "$(tail -n3 "${RUN_DIR}/apt.log" 2>/dev/null)" == *"Could not get lock /var/lib/apt/lists"* ]]; }
@@ -48,13 +59,14 @@ install_step() {
 # name=value lines, an empty line, then the client's own JSON.
 cmd_status() {
     local b="$1"
-    installed "$b" && echo installed=1
+    # One whose install didn't finish counts as not installed: Install finishes it.
+    installed "$b" && ! unfinished "$b" && echo installed=1
     managed "$b" && echo managed=1
-    [ -d "${DATA_DIR}/identity/$b" ] && echo kept=1
+    has_identity "$b" && echo kept=1
     echo "active=$(active_backend)"
-    job_running job && { echo job=1; echo "step=$(install_step)"; }
+    job_running job && { echo job=1; echo "step=$(install_step)"; echo "waiting=$(cat "$WAITING" 2>/dev/null)"; }
     job_running login && echo login=1
-    echo "error=$(cat "$ERROR_FILE" 2>/dev/null)"
+    echo "error=$(cat "${RUN_DIR}/error-$b" 2>/dev/null)"
     echo
     managed "$b" && running "$b" || return 0
     if [ "$b" = tailscale ]; then
@@ -82,109 +94,156 @@ apt_error() {
 # apt's lock timeout doesn't cover its package lists, so while something else (FPP installing
 # a plugin's packages, say) is refreshing them, "update" fails at once. Wait up to 10 minutes.
 refresh_lists() {
-    local end=$((SECONDS + 600))
-    until "${APT[@]}" update >> "${RUN_DIR}/apt.log" 2>&1; do
+    local end=$((SECONDS + 600)) ok
+    while true; do
+        lock_apt
+        "${APT[@]}" update >> "${RUN_DIR}/apt.log" 2>&1; ok=$?
+        unlock_apt
         # Any other problem may be with a source that isn't ours; the install will tell.
-        lists_locked || return 0
+        [ "$ok" -eq 0 ] || ! lists_locked && return 0
         [ "$SECONDS" -lt "$end" ] || return 1
+        echo lock > "$WAITING"
         sleep 5
+        rm -f "$WAITING"
     done
 }
 
+# Installs or repairs a client, and finishes an install that was cut short. "stopped"
+# leaves it stopped, even if the user had connected it.
 install_client() {
-    local b="$1" svc fresh=1 ok
+    local b="$1" stopped="${2:-}" svc fresh=1 again=() ok
     svc="$(service "$b")"
     if installed "$b"; then
-        managed "$b" || { set_error "$(label "$b") was already on this player, so this plugin leaves it alone."; return 1; }
-        fresh=
+        managed "$b" || { set_error "$b" "$(label "$b") was already on this player, so this plugin leaves it alone."; return 1; }
+        unfinished "$b" || fresh=
     elif grep -rlqs --exclude="${REPO}-*" "$(host "$b")" /etc/apt/sources.list.d; then
         # Two sources for one address with different keys make every apt run fail.
-        set_error "Another package source for $(label "$b") is already set up in /etc/apt/sources.list.d. Remove it first."
+        set_error "$b" "Another package source for $(label "$b") is already set up in /etc/apt/sources.list.d. Remove it first."
         return 1
     fi
 
     rm -f "${RUN_DIR}/apt.log"
     write_source "$b"
-    # Masked, a new client can't start (and contact its maker) before Connect.
-    [ -n "$fresh" ] && systemctl mask "$svc" >/dev/null 2>&1
-    refresh_lists &&
-        "${APT[@]}" install -y --no-install-recommends ${fresh:---reinstall} "$(package "$b")" >> "${RUN_DIR}/apt.log" 2>&1
-    ok=$?
-    [ -n "$fresh" ] && systemctl unmask "$svc" >/dev/null 2>&1
-
+    refresh_lists; ok=$?
+    lock_apt
+    if [ "$ok" -eq 0 ]; then
+        # Masked, a new client can't start (and contact its maker) before Connect.
+        [ -n "$fresh" ] && { systemctl mask "$svc" >/dev/null 2>&1; sync; }
+        repair_dpkg >> "${RUN_DIR}/apt.log"
+        gone "$b" || again=(--reinstall)
+        "${APT[@]}" install -y --no-install-recommends "${again[@]}" "$(package "$b")" >> "${RUN_DIR}/apt.log" 2>&1
+        ok=$?
+    fi
     if [ "$ok" -ne 0 ]; then
-        set_error "$(label "$b") couldn't be installed. $(apt_error "$(host "$b")")"
-        installed "$b" || remove_source "$b"
+        set_error "$b" "$(label "$b") couldn't be installed. $(apt_error "$(host "$b")")"
+        # If part of it is here, the mask and the pin stay, for the next try.
+        gone "$b" && { unmask "$b"; remove_source "$b"; }
+        unlock_apt
         return 1
     fi
-    [ -n "$fresh" ] && restore_identity "$b"
-    if [ "$(active_backend)" = "$b" ]; then
+    if [ -n "$fresh" ]; then
+        restore_identity "$b"
+        sync
+        unmask "$b"
+    fi
+    if [ -z "$stopped" ] && [ "$(active_backend)" = "$b" ]; then
         systemctl enable --now "$svc" >/dev/null 2>&1
     else
         systemctl disable --now "$svc" >/dev/null 2>&1
     fi
-    clear_error
+    clear_error "$b"
+    unlock_apt
     log "$(label "$b") is installed"
+}
+
+cmd_install() {
+    local b="$1" job
+    job=(do-install "$b")
+    # "Try again now": the waiting job starts over.
+    [ -f "$WAITING" ] && stop_waiting_job
+    [ "$(active_backend)" = "$b" ] && needs_install "$b" && job=(do-heal)
+    clear_error "$b"
+    run_unit job "${job[@]}" || fail "An install is already running."
 }
 
 # --- connect ----------------------------------------------------------------
 ts_state() { timeout 5 tailscale status --json --peers=false 2>/dev/null | sed -n 's/^ *"BackendState": *"\([A-Za-z]*\)".*/\1/p'; }
 
+# A new sign-in that isn't approved ends with the client stopped, which also ends its
+# link. It's enabled at boot only once it's signed in.
 login_tailscale() {
-    local name="$1" key="${RUN_DIR}/authkey" out="${RUN_DIR}/login.out" state="" args=() i
-    systemctl enable --now tailscaled >/dev/null 2>&1
+    local name="$1" key="${RUN_DIR}/authkey" out="${RUN_DIR}/login.out" state="" args=() rc=0 i
+    systemctl start tailscaled >/dev/null 2>&1
     for i in $(seq 1 20); do
         state="$(ts_state)"
         [ -n "$state" ] && [ "$state" != NoState ] && break
         sleep 1
     done
     if [ -z "$state" ]; then
-        set_error "Tailscale didn't start. Try Repair."
+        [ "$(active_backend)" = tailscale ] || systemctl disable --now tailscaled >/dev/null 2>&1
+        set_error tailscale "Tailscale didn't start. Try Repair."
         return 1
     fi
     if [ "$state" != NeedsLogin ] && [ ! -f "$key" ]; then
         # Already signed in: only reconnect, so settings made elsewhere are kept.
-        # With no internet it connects by itself later, so that's no failure.
-        set_active tailscale
-        tailscale set --hostname="$name" > "$out" 2>&1 && timeout 900 tailscale up >> "$out" 2>&1
-    else
+        # With no internet it connects by itself later, so don't wait for that.
+        tailscale set --hostname="$name" > "$out" 2>&1 && timeout 30 tailscale up >> "$out" 2>&1
+        rc=$?
+        state="$(ts_state)"
+        [ "$rc" -eq 124 ] && [ "$state" != NeedsLogin ] && rc=0
+    fi
+    if [ "$state" = NeedsLogin ] || [ -f "$key" ]; then
         [ -f "$key" ] && args=(--auth-key="file:$key")
         timeout 900 tailscale up --reset --hostname="$name" --accept-dns=false "${args[@]}" > "$out" 2>&1
+        rc=$?
+        state="$(ts_state)"
+        # Signed in, but waiting for the internet or for an admin's approval.
+        [ "$rc" -eq 124 ] && case "$state" in Running|Starting|NeedsMachineAuth) rc=0 ;; esac
     fi
-    i=$?
     rm -f "$key"
-    if [ "$i" -eq 124 ]; then
-        set_error "Nobody approved this player within 15 minutes. Click Connect for a new link."
-    elif [ "$i" -ne 0 ]; then
-        set_error "Tailscale couldn't connect: $(grep -v '^[[:space:]]*$' "$out" | tail -n1)"
-    else
+    if [ "$rc" -eq 0 ]; then
         set_active tailscale
+        systemctl enable tailscaled >/dev/null 2>&1
         save_identity tailscale
-        clear_error
-        log "Connected to Tailscale"
+        clear_error tailscale
+        log "Tailscale is set up"
+    else
+        case "$state" in
+            Running|Starting|NeedsMachineAuth) ;;       # an earlier sign-in still works
+            *) systemctl disable --now tailscaled >/dev/null 2>&1 ;;
+        esac
+        if [ "$rc" -ne 124 ]; then
+            set_error tailscale "Tailscale couldn't connect: $(grep -v '^[[:space:]]*$' "$out" | tail -n1)"
+        elif grep -q 'https://' "$out"; then
+            set_error tailscale "Nobody approved this player within 15 minutes. Click Connect for a new link."
+        else
+            set_error tailscale "Couldn't reach Tailscale. Check this player's internet connection, then click Connect."
+        fi
     fi
     rm -f "$out"
-    return "$i"
+    return "$rc"
 }
 
 login_zerotier() {
     local id="$1" n i
-    set_active zerotier "$id"
-    systemctl enable --now zerotier-one >/dev/null 2>&1
+    systemctl start zerotier-one >/dev/null 2>&1
     for i in $(seq 1 20); do
         zerotier-cli info >/dev/null 2>&1 && break
         sleep 1
     done
+    if ! zerotier-cli join "$id" >/dev/null 2>&1; then
+        [ "$(active_backend)" = zerotier ] || systemctl disable --now zerotier-one >/dev/null 2>&1
+        set_error zerotier "ZeroTier didn't start. Try Repair."
+        return 1
+    fi
+    set_active zerotier "$id"
+    systemctl enable zerotier-one >/dev/null 2>&1
     zerotier-cli listnetworks 2>/dev/null | awk 'NR > 1 {print $3}' | while read -r n; do
         [ "$n" = "${id,,}" ] || zerotier-cli leave "$n" >/dev/null 2>&1
     done
-    if ! zerotier-cli join "$id" >/dev/null 2>&1; then
-        set_error "ZeroTier didn't start. Try Repair."
-        return 1
-    fi
     sleep 2     # it writes the network's file just after answering
     save_identity zerotier
-    clear_error
+    clear_error zerotier
     log "Joined ZeroTier network $id"
 }
 
@@ -206,70 +265,105 @@ cmd_connect() {
         [[ "$key" =~ ^tskey-[A-Za-z0-9_-]+$ ]] || fail "That isn't a Tailscale auth key. They start with tskey-."
         (umask 077; printf '%s' "$key" > "${RUN_DIR}/authkey")
     fi
-    clear_error
+    clear_error "$b"
     run_unit login login "$b" "$value" || fail "Couldn't start. Try again."
 }
 
 # --- disconnect, forget -----------------------------------------------------
+# Also cancels: a sign-in that isn't approved yet, or a reinstall that's waiting.
 cmd_disconnect() {
     local b="$1"
-    require_managed "$b"
-    require_no_job
+    [ "$(active_backend)" = "$b" ] || job_running job || require_managed "$b"
     systemctl stop "${REPO}-login.service" 2>/dev/null
-    rm -f "${RUN_DIR}/authkey" "$ACTIVE"
-    clear_error
-    [ "$b" = tailscale ] && timeout 15 tailscale down >/dev/null 2>&1
-    systemctl disable --now "$(service "$b")" >/dev/null 2>&1
+    rm -f "${RUN_DIR}/authkey"
+    own_data && rm -f "$ACTIVE"
+    clear_error "$b"
+    # A job that can't be stopped now leaves the client stopped when it's done.
+    if ready "$b" && stop_waiting_job; then
+        [ "$b" = tailscale ] && timeout 15 tailscale down >/dev/null 2>&1
+        systemctl disable --now "$(service "$b")" >/dev/null 2>&1
+    elif ! ready "$b"; then
+        stop_waiting_job
+    fi
     log "Disconnected from $(label "$b")"
 }
 
 # Signs out as far as the client can. Returns 1 if the network wasn't told.
 sign_out() {
     local b="$1" n told=0
-    systemctl start "$(service "$b")" 2>/dev/null
-    if [ "$b" = tailscale ]; then
-        timeout 20 tailscale logout >/dev/null 2>&1 || told=1
-    else
-        for n in $(zerotier-cli listnetworks 2>/dev/null | awk 'NR > 1 {print $3}'); do
-            zerotier-cli leave "$n" >/dev/null 2>&1
-        done
+    if ready "$b"; then
+        systemctl start "$(service "$b")" 2>/dev/null
+        if [ "$b" = tailscale ]; then
+            timeout 20 tailscale logout >/dev/null 2>&1 || told=1
+        else
+            for n in $(zerotier-cli listnetworks 2>/dev/null | awk 'NR > 1 {print $3}'); do
+                zerotier-cli leave "$n" >/dev/null 2>&1
+            done
+        fi
+        systemctl disable --now "$(service "$b")" >/dev/null 2>&1
+    elif has_identity "$b"; then
+        told=1
     fi
-    systemctl disable --now "$(service "$b")" >/dev/null 2>&1
     rm -rf "$(var_dir "$b")"/{tailscaled.state,identity.public,identity.secret,networks.d} "${DATA_DIR}/identity/$b"
     return "$told"
 }
 
 cmd_forget() {
     local b="$1"
-    require_managed "$b"
+    # The kept sign-in can be deleted while the client is missing, too.
+    has_identity "$b" && ! installed "$b" || require_managed "$b"
     require_no_job
     systemctl stop "${REPO}-login.service" 2>/dev/null
-    rm -f "${RUN_DIR}/authkey" "$ACTIVE"
-    clear_error
-    sign_out "$b" || set_error "Signed out here, but Tailscale couldn't be told. Remove this player in its admin console too."
+    rm -f "${RUN_DIR}/authkey"
+    [ "$(active_backend)" = "$b" ] && rm -f "$ACTIVE"
+    clear_error "$b"
+    sign_out "$b" || set_error "$b" "Signed out here, but $(label "$b") couldn't be told. Remove this player in its admin console too."
     log "Signed out of $(label "$b")"
 }
 
-# --- heal -------------------------------------------------------------------
-# Runs at every FPP start while connected. An FPP OS upgrade removes the client
-# and everything else outside media/, so put it back and reconnect.
+# --- heal, restore ----------------------------------------------------------
+# Keeps the copy current, but never replaces a good one with a signed-out one.
+refresh_identity() {
+    running "$1" || return 0
+    if [ "$1" = zerotier ] || [ "$(ts_state)" = Running ]; then save_identity "$1"; fi
+}
+needs_install() { ! ready "$1" || package_broken "$1"; }
+
+# Runs at every FPP start while connected. An FPP OS upgrade removes the client and
+# everything else outside media/, so put it back and reconnect.
 do_heal() {
     local b wait=30
     b="$(active_backend)"
-    if ! installed "$b"; then
-        log "$(label "$b") is missing (an FPP OS upgrade removes it), reinstalling it"
+    [ -n "$b" ] || return 0
+    if needs_install "$b"; then
+        log "$(label "$b") is missing or incomplete (an FPP OS upgrade removes it), reinstalling it"
         # On a player with no internet: try for as long as it takes, less and less often.
         until install_client "$b"; do
+            # The user cancelled, or someone else's client was installed meanwhile.
+            [ "$(active_backend)" = "$b" ] || { clear_error "$b"; return 0; }
+            echo "retry $(($(date +%s) + wait))" > "$WAITING"
             sleep "$wait"
+            rm -f "$WAITING"
             wait=$(( wait < 900 ? wait * 2 : 1800 ))
         done
-        [ "$b" = zerotier ] && login_zerotier "$(active_network)"
+        [ "$(active_backend)" = zerotier ] && login_zerotier "$(active_network)"
         return 0
     fi
-    managed "$b" || return 0
     running "$b" || systemctl enable --now "$(service "$b")" >/dev/null 2>&1
-    # Refresh the kept sign-in, but never replace a good one with a signed-out one.
-    [ "$b" = zerotier ] || [ "$(ts_state)" = Running ] && save_identity "$b"
+    refresh_identity "$b"
+}
+
+# For fpp_install.sh, which may not connect anything: after a Reinstall, puts the
+# client and its sign-in back, stopped. Connect or the next FPP start does the rest.
+cmd_restore() {
+    local b
+    # 0.7.2 and older didn't note whose data it is. With the client here, it's ours.
+    if [ ! -f "$MACHINE" ] && read -r b _ 2>/dev/null < "$ACTIVE"; then
+        case "$b" in tailscale|zerotier) ready "$b" && this_machine > "$MACHINE" ;; esac
+    fi
+    b="$(active_backend)"
+    [ -n "$b" ] || return 0
+    if needs_install "$b"; then run_unit job do-restore; else refresh_identity "$b"; fi
 }
 
 # Everything is read before anything runs: a Reinstall can delete this file meanwhile.
@@ -278,14 +372,20 @@ main() {
     [ "$(id -u)" -eq 0 ] || fail "Must run as root."
     make_run_dir
     if [ "$verb" = heal ]; then
-        [ -n "$(active_backend)" ] && run_unit job do-heal
+        [ -n "$(active_backend)" ] || return 0
+        [ -f "$WAITING" ] && stop_waiting_job
+        run_unit job do-heal
         return 0
     fi
-    [ "$verb" = do-heal ] && { do_heal; return; }
+    case "$verb" in
+        do-heal)    do_heal; return ;;
+        restore)    cmd_restore; return 0 ;;
+        do-restore) b="$(active_backend)"; [ -n "$b" ] && install_client "$b" stopped; return ;;
+    esac
     case "$b" in tailscale|zerotier) ;; *) fail "Unknown network." ;; esac
     case "$verb" in
         status)     cmd_status "$b" ;;
-        install)    clear_error; run_unit job do-install "$b" || fail "An install is already running." ;;
+        install)    cmd_install "$b" ;;
         do-install) install_client "$b" ;;
         connect)    cmd_connect "$b" "${3:-}" "${4:-}" ;;
         login)      "login_$b" "$3" ;;

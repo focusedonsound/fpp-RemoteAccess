@@ -1,6 +1,6 @@
 #!/bin/bash
-# Also run by every update. Installs no VPN client and connects nothing: that
-# starts with the buttons on the plugin's page.
+# Also run by every update. Connects nothing: that starts with the buttons on the
+# plugin's page. An update leaves a running connection alone.
 set -e
 . "$(dirname "$(readlink -f "$0")")/common.sh"
 
@@ -9,8 +9,8 @@ chown fpp:fpp "$DATA_DIR"
 touch "$PLUGIN_LOG"
 chown fpp:fpp "$PLUGIN_LOG"
 
-# After an FPP OS upgrade, "Reinstall All Plugins" can come before the client is
-# back. Does nothing unless the user had connected this player.
-"$CTL" heal
+# After a Reinstall, puts back the client the user had connected, in the background
+# and stopped. Connect, or the next FPP start, connects it again.
+"$CTL" restore
 
 echo "Installed. Open Status/Control > Remote Access to connect this player."
