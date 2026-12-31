@@ -38,10 +38,13 @@ for b in $BACKENDS; do
         "${APT[@]}" purge -y "$(package "$b")" ||
             dpkg --purge --force-remove-reinstreq "$(package "$b")"
         if ! gone "$b"; then
+            # The package's own script starts it again when a removal fails.
+            systemctl disable --now "$(service "$b")" >/dev/null 2>&1
             # The pin stays, so that this can be tried again.
             echo "$(package "$b") couldn't be removed. It's stopped. To try again, install this plugin and uninstall it."
             [ -n "$reinstall" ] && unfinished "$b" && restore_identity "$b"
             unmask "$b"
+            kept=1
             continue
         fi
         rm -rf "$(var_dir "$b")" "/var/cache/$(package "$b")" /var/cache/apt/archives/"$(package "$b")"_*.deb
@@ -59,5 +62,5 @@ fi
 rm -rf "$DATA_DIR"
 rm -f "${CFGDIR}/plugin.${REPO}"
 log "Uninstalled"
-echo "Removed."
+[ -z "$kept" ] && echo "Removed."
 exit 0
