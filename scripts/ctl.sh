@@ -310,8 +310,8 @@ sign_out() {
 
 cmd_forget() {
     local b="$1"
-    # The kept sign-in can be deleted while the client is missing, too.
-    has_identity "$b" && ! installed "$b" || require_managed "$b"
+    # The kept sign-in can be deleted while the client is missing or incomplete, too.
+    if ! has_identity "$b" || { installed "$b" && ! unfinished "$b"; }; then require_managed "$b"; fi
     require_no_job
     systemctl stop "${REPO}-login.service" 2>/dev/null
     rm -f "${RUN_DIR}/authkey"

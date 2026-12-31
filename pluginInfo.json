@@ -75,7 +75,7 @@
       },
       {
         "kind": "service",
-        "what": "runs tailscaled or zerotier-one while you connect; once connected, from every boot, also while FPP is stopped, until you disconnect. If a sign-in isn't approved within 15 minutes, it's stopped"
+        "what": "runs tailscaled or zerotier-one while you connect, then from every boot, also while FPP is stopped, until you disconnect"
       },
       {
         "kind": "tunnel",
@@ -87,7 +87,7 @@
       }
     ],
     "closedCode": false,
-    "other": "Nothing is installed or connected until you click Install and then Connect. The client may ask your router to open a UDP port for it (UPnP or NAT-PMP) so that devices can connect directly; only encrypted traffic from devices on your network is accepted there. Tailscale's diagnostic log upload is turned off, and the player's DNS settings aren't changed. A Tailscale auth key, if you use one, is held in memory in a file only root can read, and deleted after use. An FPP OS upgrade removes the client. If this player was connected, the plugin reinstalls it at the next start and reconnects with the kept sign-in. A Reinstall of the plugin removes and reinstalls the client, but leaves it stopped until you click Connect or FPP next starts. FPP's settings backup doesn't include the sign-in, but a File Copy of plugindata does; another player never uses it. The page's buttons install, connect, disconnect and sign out, and like the rest of FPP they need no password unless you set one. Uninstalling signs this player out and removes the client, its package source, signing key and settings. Tailscale stays, still signed in, if the plugin fpp-tailscale is installed or a Tailscale Serve or Funnel link is set up. A Tailscale or ZeroTier that was on this player before the plugin is never changed."
+    "other": "Nothing is installed or connected until you click Install and then Connect. The client may ask your router to open a UDP port for it (UPnP or NAT-PMP) so that devices can connect directly; only encrypted traffic from devices on your network is accepted there. Tailscale's diagnostic log upload is turned off, and the player's DNS settings aren't changed. A Tailscale sign-in that isn't approved within 15 minutes is given up, and the client is stopped. A Tailscale auth key, if you use one, is held in memory in a file only root can read, and deleted after use. An FPP OS upgrade removes the client. If this player was connected, the plugin reinstalls it at the next start and reconnects with the kept sign-in. A Reinstall of the plugin removes and reinstalls the client, but leaves it stopped until you click Connect or FPP next starts. FPP's settings backup doesn't include the sign-in, but a File Copy of plugindata does; another player never uses it. The page's buttons install, connect, disconnect and sign out, and like the rest of FPP they need no password unless you set one. Uninstalling signs this player out and removes the client, its package source, signing key and settings. Tailscale stays, still signed in, if the plugin fpp-tailscale is installed or a Tailscale Serve or Funnel link is set up. A Tailscale or ZeroTier that was on this player before the plugin is never changed."
   },
   "versions": [
     {
