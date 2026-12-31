@@ -60,7 +60,8 @@ key_file()    { echo "/etc/apt/keyrings/${REPO}-$1.gpg"; }
 pin_file()    { echo "/etc/apt/preferences.d/${REPO}-$1.pref"; }
 dropin_file() { echo "/etc/systemd/system/$(service "$1").service.d/${REPO}.conf"; }
 
-installed() { command -v "$(command_of "$1")" >/dev/null 2>&1; }
+# Bash remembers where a program was, even after it's removed; hash -r forgets that.
+installed() { hash -r; command -v "$(command_of "$1")" >/dev/null 2>&1; }
 managed()   { installed "$1" && [ -f "$(pin_file "$1")" ]; }
 running()   { systemctl is-active --quiet "$(service "$1")"; }
 

@@ -10,7 +10,8 @@ reinstall=
 # What else on this player uses this Tailscale. Must run before it's stopped.
 tailscale_used_by() {
     [ -d "${PLUGINDIR}/fpp-tailscale" ] && { echo "the plugin fpp-tailscale"; return; }
-    running tailscale && timeout 5 tailscale serve status --json 2>/dev/null | grep -qE '"(TCP|Web|AllowFunnel|Services|Foreground)"' &&
+    running tailscale || return
+    grep -qE '"(TCP|Web|AllowFunnel|Services|Foreground)"' <<< "$(timeout 5 tailscale serve status --json 2>/dev/null)" &&
         echo "a Tailscale Serve or Funnel link"
 }
 
