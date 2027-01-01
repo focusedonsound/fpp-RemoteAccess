@@ -53,7 +53,7 @@ $raConfig = array(
     <p id="raBusyNote" class="mb-0 mt-2"></p>
     <div class="d-flex flex-wrap gap-2 mt-3">
       <button type="button" id="raRetry" class="buttons btn-success d-none" data-action="install">Try again now</button>
-      <button type="button" id="raCancel" class="buttons d-none" data-action="disconnect">Cancel</button>
+      <button type="button" id="raCancel" class="buttons d-none" data-action="cancel">Cancel</button>
     </div>
   </div>
 
@@ -90,7 +90,7 @@ $raConfig = array(
       <img id="raQr" class="img-fluid bg-white rounded" alt="QR code of the sign-in link">
       <div><a id="raLinkUrl" class="text-break" target="_blank" rel="noopener noreferrer"></a></div>
     </div>
-    <button type="button" class="buttons mt-3" data-action="disconnect">Cancel</button>
+    <button type="button" class="buttons mt-3" data-action="cancel">Cancel</button>
   </div>
 
   <div id="raOn" class="ra-card border rounded p-3 mb-3 d-none">
@@ -297,6 +297,7 @@ $raConfig = array(
       install: 'Installing ' + labels[backend] + '...',
       connect: 'Connecting to ' + labels[backend] + '...',
       disconnect: 'Disconnecting...',
+      cancel: 'Cancelling...',
       forget: 'Signing out...'
     }[action]);
     buttons.forEach((b) => { b.disabled = true; });
@@ -319,8 +320,7 @@ $raConfig = array(
   };
   document.querySelectorAll('#ra [data-action]').forEach((b) => b.addEventListener('click', () => {
     const action = b.dataset.action;
-    // Nothing is connected yet in these, so there's nothing to warn about.
-    if (!warnings[action] || b.closest('#raLink, #raBusy')) act(action);
+    if (!warnings[action]) act(action);
     else DisplayConfirmationDialog('raConfirm', b.textContent + '?', warnings[action] + ' Anything else on this player that uses ' + labels[backend] + ' stops working too.', () => act(action), action == 'forget' ? 'btn-danger' : '');
   }));
 

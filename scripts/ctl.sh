@@ -7,6 +7,7 @@
 #   connect tailscale <name> [key]         sign in; "key" reads an auth key on stdin
 #   connect zerotier <network id>
 #   disconnect <backend>                   stop, but keep the sign-in
+#   cancel <backend>                       stop waiting: for a sign-in, or for an install
 #   forget <backend>                       sign out, and delete the sign-in
 #   heal                                   put back what an FPP OS upgrade removed, and reconnect
 #   restore                                put it back, without connecting
@@ -269,8 +270,8 @@ cmd_connect() {
     run_unit login login "$b" "$value" || fail "Couldn't start. Try again."
 }
 
-# --- disconnect, forget -----------------------------------------------------
-# Also cancels: a sign-in that isn't approved yet, or a reinstall that's waiting.
+# --- disconnect, cancel, forget ---------------------------------------------
+# Also ends a sign-in that isn't approved yet, or a reinstall that's waiting.
 cmd_disconnect() {
     local b="$1"
     [ "$(active_backend)" = "$b" ] || job_running job || require_managed "$b"
@@ -286,6 +287,19 @@ cmd_disconnect() {
         stop_waiting_job
     fi
     log "Disconnected from $(label "$b")"
+}
+
+# The page's Cancel. What's being cancelled can have just ended, or be a Repair of a
+# client that works, so this only disconnects if nothing is connected yet.
+cmd_cancel() {
+    local b="$1"
+    if job_running job && ready "$b"; then
+        stop_waiting_job || fail "It's too late to cancel: $(label "$b") is being installed now."
+        clear_error "$b"
+        log "Cancelled the repair of $(label "$b")"
+    elif job_running job || job_running login; then
+        cmd_disconnect "$b"
+    fi
 }
 
 # Signs out as far as the client can. Returns 1 if the network wasn't told.
@@ -333,6 +347,7 @@ needs_install() { ! ready "$1" || package_broken "$1"; }
 # everything else outside media/, so put it back and reconnect.
 do_heal() {
     local b wait=30
+    rm -f "$RECONNECT"
     b="$(active_backend)"
     [ -n "$b" ] || return 0
     if needs_install "$b"; then
@@ -365,7 +380,31 @@ cmd_restore() {
     [ -f "$ACTIVE" ] || { ready tailscale && running tailscale && [ "$(ts_state)" = Running ] && set_active tailscale; }
     b="$(active_backend)"
     [ -n "$b" ] || return 0
+    rm -f "$RECONNECT"
     if needs_install "$b"; then run_unit job do-restore; else refresh_identity "$b"; fi
+}
+
+do_restore() {
+    local b
+    b="$(active_backend)"
+    [ -n "$b" ] && install_client "$b" stopped
+    # Must stay last: see cmd_heal.
+    if [ -f "$RECONNECT" ]; then do_heal; fi
+}
+
+# If a job is running, it may be do_restore, which leaves the client stopped. The note
+# makes it connect. If it was past looking for the note, it ends at once, so try again.
+cmd_heal() {
+    local i
+    [ -n "$(active_backend)" ] || return 0
+    [ -f "$WAITING" ] && stop_waiting_job
+    run_unit job do-heal && return 0
+    touch "$RECONNECT"
+    for i in 1 2 3; do
+        sleep 1
+        run_unit job do-heal && return 0
+    done
+    return 0
 }
 
 # Everything is read before anything runs: a Reinstall can delete this file meanwhile.
@@ -373,16 +412,11 @@ main() {
     local verb="${1:-}" b="${2:-}"
     [ "$(id -u)" -eq 0 ] || fail "Must run as root."
     make_run_dir
-    if [ "$verb" = heal ]; then
-        [ -n "$(active_backend)" ] || return 0
-        [ -f "$WAITING" ] && stop_waiting_job
-        run_unit job do-heal
-        return 0
-    fi
     case "$verb" in
+        heal)       cmd_heal; return 0 ;;
         do-heal)    do_heal; return ;;
         restore)    cmd_restore; return 0 ;;
-        do-restore) b="$(active_backend)"; [ -n "$b" ] && install_client "$b" stopped; return ;;
+        do-restore) do_restore; return ;;
     esac
     case "$b" in tailscale|zerotier) ;; *) fail "Unknown network." ;; esac
     case "$verb" in
@@ -392,6 +426,7 @@ main() {
         connect)    cmd_connect "$b" "${3:-}" "${4:-}" ;;
         login)      "login_$b" "$3" ;;
         disconnect) cmd_disconnect "$b" ;;
+        cancel)     cmd_cancel "$b" ;;
         forget)     cmd_forget "$b" ;;
         *)          fail "Unknown action." ;;
     esac

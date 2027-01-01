@@ -23,6 +23,7 @@ DATA_DIR="${MEDIADIR}/plugindata/${REPO}"
 ACTIVE="${DATA_DIR}/active"
 RUN_DIR="/dev/shm/${REPO}"
 WAITING="${RUN_DIR}/waiting"      # what a job that is only waiting waits for
+RECONNECT="${RUN_DIR}/reconnect"  # FPP started during a job: connect when it's done
 MACHINE="${DATA_DIR}/machine"     # the player that ACTIVE and the sign-in belong to
 PLUGIN_LOG="${LOGDIR}/plugin-${REPO}.log"
 BACKENDS="tailscale zerotier"

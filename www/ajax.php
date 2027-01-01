@@ -28,7 +28,7 @@ require_once __DIR__ . '/lib.php';
         echo json_encode(fppRemoteAccess_status($backend), JSON_INVALID_UTF8_SUBSTITUTE);
         return;
     }
-    if (!$post || !in_array($action, array('install', 'connect', 'disconnect', 'forget'), true)) {
+    if (!$post || !in_array($action, array('install', 'connect', 'disconnect', 'cancel', 'forget'), true)) {
         http_response_code($post ? 400 : 405);
         echo '{"ok":false,"message":"Unknown action."}';
         return;
